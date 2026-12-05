@@ -34,11 +34,13 @@ public class JdbcDocumentVersions implements DocumentVersions {
 	@Override
 	public Optional<StoredVersion> findLatest(String docId) {
 		String sql = "SELECT (metadata->>'version')::int AS version, metadata->>'checksum' AS checksum, "
-				+ "COUNT(*) AS stored, MAX((metadata->>'chunk_count')::int) AS expected "
+				+ "COUNT(*) AS stored, MAX((metadata->>'chunk_count')::int) AS expected, "
+				+ "bool_or(metadata->>'" + MetadataKeys.IS_LATEST + "' IS DISTINCT FROM 'false') AS live "
 				+ "FROM " + table + " WHERE metadata->>'doc_id' = ? "
 				+ "GROUP BY 1, 2 ORDER BY 1 DESC LIMIT 1";
 		List<StoredVersion> rows = jdbc.query(sql, (rs, i) -> new StoredVersion(
-				rs.getInt("version"), rs.getString("checksum"), rs.getInt("stored"), rs.getInt("expected")), docId);
+				rs.getInt("version"), rs.getString("checksum"), rs.getInt("stored"), rs.getInt("expected"),
+				rs.getBoolean("live")), docId);
 		return rows.stream().findFirst();
 	}
 

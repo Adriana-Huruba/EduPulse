@@ -2,6 +2,7 @@ package com.edupulse.ingestdynamic.ingest;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -81,7 +82,8 @@ public class IngestionService {
 		return batch;
 	}
 
-	SourceResult ingestOne(SourceRequest source) {
+	/** Ingests one source and reports the outcome; never throws. */
+	public SourceResult ingestOne(SourceRequest source) {
 		String url = source.url();
 		try {
 			if (source.effectiveType() == SourceType.GITHUB_REPO) {
@@ -95,6 +97,39 @@ public class IngestionService {
 			log.error("Ingestion failed for {}: {}", url, ex.getMessage(), ex);
 			return SourceResult.failed(url, ex.getMessage());
 		}
+	}
+
+	/**
+	 * Ingests a document that was read from disk (the file watcher) instead of downloaded. It
+	 * goes through the same extraction, chunking and versioning as a fetched page; never throws.
+	 *
+	 * @param fileUrl the {@code file:} URL of the file, the basis of the stable doc_id
+	 * @param source the human-facing origin recorded in the {@code source} metadata
+	 */
+	public SourceResult ingestLocal(String fileUrl, String source, byte[] body, String contentType, SourceType type) {
+		try {
+			DocumentOutcome outcome = storeDocument(new FetchedResource(fileUrl, body, contentType, Instant.now()),
+					fileUrl, source, type);
+			return new SourceResult(fileUrl, SourceResult.Status.OK, outcome.unchanged() ? 0 : 1,
+					outcome.unchanged() ? 1 : 0, outcome.chunks(), outcome.version(), null);
+		}
+		catch (Exception ex) {
+			log.error("Ingestion failed for {}: {}", fileUrl, ex.getMessage(), ex);
+			return SourceResult.failed(fileUrl, ex.getMessage());
+		}
+	}
+
+	/**
+	 * Retires the document of a source that no longer exists: its chunks are flagged
+	 * {@code is_latest=false}, so default searches skip them, but every version is kept.
+	 *
+	 * @return the number of chunks flagged
+	 */
+	public int retire(String url) {
+		String docId = DocIds.forUrl(url);
+		int retired = versions.retireAll(docId, Instant.now().toString());
+		log.info("Retired {} (doc_id {}): {} chunks are no longer latest", url, docId, retired);
+		return retired;
 	}
 
 	private SourceResult ingestRepo(String repoUrl) {
@@ -138,7 +173,10 @@ public class IngestionService {
 	 * @param source the human-facing origin recorded in the {@code source} metadata
 	 */
 	private DocumentOutcome ingestDocument(String fetchUrl, String source, SourceType type) {
-		FetchedResource resource = fetcher.fetch(fetchUrl);
+		return storeDocument(fetcher.fetch(fetchUrl), fetchUrl, source, type);
+	}
+
+	private DocumentOutcome storeDocument(FetchedResource resource, String fetchUrl, String source, SourceType type) {
 		ExtractedContent content = extract(resource, type);
 		if (content.isEmpty()) {
 			throw new IllegalStateException("No readable text found at " + fetchUrl);
@@ -153,7 +191,7 @@ public class IngestionService {
 
 		Optional<DocumentVersions.StoredVersion> stored = versions.findLatest(docId);
 		boolean sameContent = stored.isPresent() && stored.get().checksum().equals(checksum);
-		if (sameContent && stored.get().isComplete()) {
+		if (sameContent && stored.get().isComplete() && stored.get().live()) {
 			int version = stored.get().version();
 			int repaired = versions.supersedeOlderVersions(docId, version, fetchDate);
 			if (repaired > 0) {
@@ -165,7 +203,11 @@ public class IngestionService {
 		}
 		int version = stored.isEmpty() ? INITIAL_VERSION
 				: sameContent ? stored.get().version() : stored.get().version() + 1;
-		if (sameContent) {
+		if (sameContent && !stored.get().live()) {
+			log.info("{} (doc_id {}) is back with the content of retired version {}, making it the latest again",
+					resource.url(), docId, version);
+		}
+		else if (sameContent) {
 			log.warn("Version {} of {} (doc_id {}) is incomplete ({} of {} chunks), writing it again", version,
 					resource.url(), docId, stored.get().storedChunks(), stored.get().expectedChunks());
 		}

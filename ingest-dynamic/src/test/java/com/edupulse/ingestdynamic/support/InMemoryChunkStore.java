@@ -42,16 +42,16 @@ public class InMemoryChunkStore implements VectorStore, DocumentVersions {
 	}
 
 	/** Simulates a version that was only partly written. */
-	public void remove(String id) {
+	public synchronized void remove(String id) {
 		chunks.remove(id);
 		metadata.remove(id);
 	}
 
-	public List<Document> all() {
+	public synchronized List<Document> all() {
 		return chunks.values().stream().map(this::current).toList();
 	}
 
-	public List<Document> ofVersion(String docId, int version) {
+	public synchronized List<Document> ofVersion(String docId, int version) {
 		return all().stream()
 				.filter(d -> docId.equals(d.getMetadata().get(MetadataKeys.DOC_ID)))
 				.filter(d -> Integer.valueOf(version).equals(d.getMetadata().get(MetadataKeys.VERSION)))
@@ -59,7 +59,7 @@ public class InMemoryChunkStore implements VectorStore, DocumentVersions {
 	}
 
 	@Override
-	public void add(List<Document> documents) {
+	public synchronized void add(List<Document> documents) {
 		if (failNextAdd) {
 			failNextAdd = false;
 			throw new IllegalStateException("simulated vector store outage");
@@ -81,7 +81,7 @@ public class InMemoryChunkStore implements VectorStore, DocumentVersions {
 	}
 
 	@Override
-	public List<Document> similaritySearch(SearchRequest request) {
+	public synchronized List<Document> similaritySearch(SearchRequest request) {
 		List<Document> hits = new ArrayList<>();
 		for (Document stored : chunks.values()) {
 			Document document = current(stored);
@@ -93,7 +93,7 @@ public class InMemoryChunkStore implements VectorStore, DocumentVersions {
 	}
 
 	@Override
-	public Optional<StoredVersion> findLatest(String docId) {
+	public synchronized Optional<StoredVersion> findLatest(String docId) {
 		Map<Integer, List<Map<String, Object>>> byVersion = new HashMap<>();
 		for (Map<String, Object> m : metadata.values()) {
 			if (docId.equals(m.get(MetadataKeys.DOC_ID))) {
@@ -104,12 +104,13 @@ public class InMemoryChunkStore implements VectorStore, DocumentVersions {
 			List<Map<String, Object>> rows = byVersion.get(version);
 			Map<String, Object> first = rows.get(0);
 			int expected = first.get(MetadataKeys.CHUNK_COUNT) instanceof Integer n ? n : 0;
-			return new StoredVersion(version, (String) first.get(MetadataKeys.CHECKSUM), rows.size(), expected);
+			boolean live = rows.stream().anyMatch(m -> !Boolean.FALSE.equals(m.get(MetadataKeys.IS_LATEST)));
+			return new StoredVersion(version, (String) first.get(MetadataKeys.CHECKSUM), rows.size(), expected, live);
 		});
 	}
 
 	@Override
-	public int supersedeOlderVersions(String docId, int latestVersion, String validTo) {
+	public synchronized int supersedeOlderVersions(String docId, int latestVersion, String validTo) {
 		if (failNextSupersede) {
 			failNextSupersede = false;
 			throw new IllegalStateException("simulated database failure");

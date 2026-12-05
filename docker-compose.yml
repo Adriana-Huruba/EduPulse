@@ -94,8 +94,14 @@ services:
       APP_INGEST_ALLOWED_DOMAINS: ${APP_INGEST_ALLOWED_DOMAINS:-}
       APP_INGEST_MAX_BYTES: ${APP_INGEST_MAX_BYTES:-10485760}
       APP_INGEST_TIMEOUT_SECONDS: ${APP_INGEST_TIMEOUT_SECONDS:-15}
+      # Automation: the watcher scans /incoming (its own folder, so ingest-static, which walks /resources, never sees it)
+      APP_WATCH_DIR: ${APP_WATCH_DIR:-/incoming}
+      APP_WATCH_INTERVAL_SECONDS: ${APP_WATCH_INTERVAL_SECONDS:-5}
+      APP_JOB_MAX_ATTEMPTS: ${APP_JOB_MAX_ATTEMPTS:-4}
+      APP_JOB_INITIAL_BACKOFF_SECONDS: ${APP_JOB_INITIAL_BACKOFF_SECONDS:-2}
     volumes:
       - ./resources:/resources:ro
+      - ./incoming:/incoming:ro
 
   retrieval-pre:
     <<: *java-service

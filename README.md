@@ -106,6 +106,10 @@ The `ingest-dynamic` variables below are bound to `IngestProperties` (`app.inges
 | `APP_INGEST_ALLOWED_DOMAINS` | empty | `ingest-dynamic` (bound, not enforced until Task 4) |
 | `APP_INGEST_MAX_BYTES` | 10485760 | `ingest-dynamic` (enforced by the fetcher) |
 | `APP_INGEST_TIMEOUT_SECONDS` | 15 | `ingest-dynamic` (enforced by the fetcher) |
+| `VENDOR_WEBHOOK_SECRET` | none, required | `ingest-dynamic` (HMAC key of `POST /webhooks/vendor`; blank refuses every webhook) |
+| `APP_WATCH_DIR` | `/incoming` (Compose) | `ingest-dynamic` (folder the watcher scans; blank turns it off) |
+| `APP_WATCH_INTERVAL_SECONDS` | 5 | `ingest-dynamic` (time between scans) |
+| `APP_JOB_MAX_ATTEMPTS`, `APP_JOB_INITIAL_BACKOFF_SECONDS` | 4, 2 | `ingest-dynamic` (retry queue: runs per job, wait before the first retry; doubles each time up to 5 minutes) |
 | `APP_QUERY_EXPANSION_VARIANTS` | 3 | `retrieval-pre` |
 | `APP_RERANK_TOP_N`, `APP_RERANK_TOP_K` | 20, 5 | `retrieval-post` |
 | `APP_SIMILARITY_THRESHOLD` | 0.5 | `retrieval-post` |
@@ -119,7 +123,7 @@ The `ingest-dynamic` variables below are bound to `IngestProperties` (`app.inges
 ### With Docker Compose
 
 1. Create `.env` as described above.
-2. Put the PDFs to ingest in `./resources`. It is mounted read-only into `ingest-static` and `ingest-dynamic` at `/resources`.
+2. Put the PDFs to ingest in `./resources`. It is mounted read-only into `ingest-static` and `ingest-dynamic` at `/resources`. Files dropped into `./incoming` are picked up automatically by the `ingest-dynamic` watcher (Story 2, Task 3).
 3. Start everything:
 
 ```powershell
@@ -214,7 +218,7 @@ Legend: **Done** / **Skeleton** (the module exists and runs but has no feature c
 
 ### Story 2: Dynamic ingestion resources (`ingest-dynamic`, port 8082)
 
-**Present now:** internet ingestion (Task 1) and versioning (Task 2), both below, plus Eureka registration and datasource and embedding configuration. It does **not** create the vector table. The `VENDOR_WEBHOOK_SECRET` variable is wired in through Compose but nothing reads it yet.
+**Present now:** internet ingestion (Task 1), versioning (Task 2) and automation (Task 3), all below, plus Eureka registration and datasource and embedding configuration. It does **not** create the vector table.
 
 #### Task 1: Internet ingestion
 
@@ -315,11 +319,64 @@ Not checked: the repair after a failed flagging (covered only by `VersioningTest
 
 Tests (`VersioningTest`, `DocumentSearchControllerTest`, run against `InMemoryChunkStore`, a test double that evaluates the same metadata filters): first version, unchanged content, changed menu only, two versions of one document (old chunks kept and flagged, default search returns only the latest, explicit `version=1` returns the old text), three versions, a failed write, a failed flagging that the next ingestion repairs, a partly written version, per-file versions in a repository, and request validation.
 
+#### Task 3: Automation
+
+Two triggers feed one in-memory **retry queue**. A single worker thread runs the jobs one after another. A job that throws is retried after 2 s, 4 s, 8 s ... (capped at 5 minutes) up to 4 runs in total (`APP_JOB_*`), then given up. Every queueing, failure, retry (with the reason and the wait) and give-up is a log line from `RetryingJobQueue`, for example `Job failed: ingest <url> (attempt 1/4): HTTP 503 ... Retrying in 2000 ms`. A job whose key (`ingest:<url>`) is already waiting is not queued a second time, so repeated triggers for the same source collapse into one run.
+
+**Vendor webhook:** `POST /webhooks/vendor` (gateway: `POST http://localhost:8080/ingest-dynamic/webhooks/vendor`)
+
+```json
+{ "eventId": "evt-2026-12-05-001", "sources": [ { "url": "https://vendor.example/docs/guide.html" }, { "url": "https://vendor.example/docs/manual.pdf", "type": "PDF" } ] }
+```
+
+The sender signs the **raw body** with HMAC-SHA256 and the shared secret `VENDOR_WEBHOOK_SECRET`, and sends it as `X-Signature: sha256=<hex>`:
+
+```powershell
+$secret = "your VENDOR_WEBHOOK_SECRET"
+$body = '{"eventId":"evt-1","sources":[{"url":"https://example.org/a.html"}]}'
+$hmac = [System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($secret))
+$sig = -join ($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($body)) | ForEach-Object { $_.ToString("x2") })
+curl.exe -X POST http://localhost:8080/ingest-dynamic/webhooks/vendor -H "Content-Type: application/json" -H "X-Signature: sha256=$sig" -d $body
+```
+
+| Answer | When |
+|---|---|
+| `202` `{"status":"accepted","queued":n}` | Valid signature and body; one job per source is queued and runs in the background |
+| `200` `{"status":"duplicate"}` | The same `eventId` was already received in the last 24 h; nothing is queued |
+| `401` (empty body) | Signature missing, malformed or wrong. Nothing is parsed or ingested. The check is constant-time |
+| `400` | Signed but not the expected shape (no `eventId`, no sources, more than 50 sources, a blank url, an unknown `type`) |
+| `413` | Body over 1 MiB |
+| `503` | `VENDOR_WEBHOOK_SECRET` is not set. A receiver without a secret never accepts anything |
+
+**File watcher:** scans `APP_WATCH_DIR` (Compose: the host folder `./incoming`, mounted read-only at `/incoming`) every 5 s, recursively, for `.pdf`, `.html`/`.htm`, `.txt`, `.md`, `.markdown`, `.rst`, `.adoc` files. Hidden files and temporary files (`~...`, `.tmp`, `.part`, `.crdownload`) are ignored.
+- **Added or changed file:** ingested through the same extraction, chunking and versioning as a URL. A changed file becomes the next version, with the old one kept.
+- **Deleted file:** its chunks are flagged `is_latest=false` with `valid_to` (the same flagging as a superseded version), so default searches no longer return it, while `version=N` searches still can. If the same content comes back, the document is the latest again and keeps its version number.
+- **Timing:** a file is reported once it looks the same in two consecutive scans, so a half-copied file is not ingested. That makes detection take at most two intervals (10 s by default), well inside the 30 s requirement. A deletion is picked up on the next scan. If the folder cannot be read, the scan reports nothing, so an unmounted volume never looks like "every file was deleted".
+- The watcher polls on purpose: file-change events from the OS are not delivered reliably for folders mounted into a container from a Windows or macOS host.
+- It uses its own folder (`incoming`), not `resources`, because `ingest-static` walks `/resources` and would ingest the same files again under different ids.
+
+Known limits of Task 3:
+- The queue is in memory. Jobs still waiting are lost when the service stops. The watcher re-reads the folder at startup, and unchanged files are skipped, so added and changed files recover. A file deleted while the service was down stays searchable until it is re-added and deleted again. A webhook event that was lost this way has to be re-sent.
+- A webhook event id is remembered as soon as the event is accepted. If its jobs then fail permanently (after all retries), re-sending the same `eventId` is answered `duplicate`; send it under a new `eventId`.
+- There is no timestamp check, so a captured signed request can be replayed after the 24 h memory of event ids expires. Add a signed timestamp if that matters.
+- A signed webhook makes the service fetch the URLs in it, and the SSRF, allowlist and HTTPS-only controls are Task 4. Until then only give the secret to vendors you trust.
+- Jobs run one at a time, so a slow source delays the ones behind it.
+
+Checked against a real database (December 5): `ingest-dynamic` ran locally against a throwaway `pgvector/pgvector:pg17` container with real `nomic-embed-text` embeddings, a local stub web server and a watched folder. Results:
+- A correctly signed webhook returned `202` and the page was stored as version 1. The same event again returned `200 duplicate`. A wrong secret, a missing signature and a body changed after signing each returned `401` and ingested nothing.
+- A source that answered `503` was retried after 1 s and 2 s (the log lines show attempt, reason and wait) and was stored on the third attempt once it recovered. While Ollama was not running, a job went through 4 attempts and was logged `Job failed permanently`.
+- A text file dropped in the watched folder was stored 9 s later, an edit became version 2 after 9 s, and deleting the file flagged both versions `is_latest=false` after 6 s. Putting the same content back made version 2 the latest again after 9 s, with no version 3.
+- Starting the service for this found two defects that the unit tests could not (a bean name clash with Spring Boot's own `fileWatcher`, and a missing `@Autowired` on a two-constructor class). Both are fixed.
+
+Not checked: running through the gateway and Eureka under Docker Compose, a PDF dropped in the folder, and the `./incoming` bind mount on Windows.
+
+Tests: `HmacVerifierTest` (RFC 4231 vector, wrong secret, tampered body, malformed headers, no secret), `EventDeduplicatorTest`, `RetryingJobQueueTest` (retry with doubling backoff and log lines, give-up after the maximum, duplicate keys), `DirectoryScannerTest` (stable-file rule, change, delete, nested and ignored files, unreadable folder), `VendorWebhookControllerTest` (valid, wrong, missing and tampered signatures give `401`, no secret gives `503`, duplicate events, malformed bodies, oversized body) and `AutomationFlowTest` (a signed notification and a dropped file lead to ingestion with no manual step, a failing source is retried until it works, the file lifecycle add, change, delete and re-add keeps history).
+
 | Task | Status |
 |---|---|
 | 1. Internet ingestion (pages, files, third-party repos) with boilerplate cleanup | Implemented and unit/integration tested. **Not yet run against a real database and real websites.** |
 | 2. Versioning with `version` / `is_latest` metadata, retrieval defaults to latest | Implemented, unit tested with two (and three) versions of one document, and run once end to end against a real pgvector database and Ollama (see [Task 2](#task-2-versioning)). |
-| 3. Automation: file watcher and signed vendor webhook receiver with a retry queue | Not started. The watcher and retry-queue libraries are not added yet. |
+| 3. Automation: file watcher and signed vendor webhook receiver with a retry queue | Implemented, unit tested, and run once end to end against a real pgvector database and Ollama (see [Task 3](#task-3-automation)). |
 | 4. Security: SSRF protection, domain allowlist, size and content-type limits, sanitization | Not started |
 
 ### Story 3: Pre-retrieval pipeline (`retrieval-pre`, port 8083)
@@ -387,6 +444,7 @@ EduPulse/
 ├── docker-compose.yml     # full stack
 ├── .env.example           # copy to .env and fill in
 ├── resources/             # PDFs to ingest, mounted read-only (/resources)
+├── incoming/              # watched by ingest-dynamic, mounted read-only (/incoming)
 ├── eureka-server/         # service discovery
 ├── api-gateway/           # public entry point
 ├── ingest-static/         # Story 1

@@ -16,8 +16,9 @@ public interface DocumentVersions {
 	 * @param checksum checksum of the content of that version
 	 * @param storedChunks chunks of that version actually present
 	 * @param expectedChunks chunk count recorded when the version was written, 0 if unknown
+	 * @param live false when the version was retired (the source was deleted), so searches skip it
 	 */
-	record StoredVersion(int version, String checksum, int storedChunks, int expectedChunks) {
+	record StoredVersion(int version, String checksum, int storedChunks, int expectedChunks, boolean live) {
 
 		/** False when a previous ingestion stopped before all chunks of the version were written. */
 		public boolean isComplete() {
@@ -36,5 +37,16 @@ public interface DocumentVersions {
 	 * @return the number of chunks that were newly marked
 	 */
 	int supersedeOlderVersions(String docId, int latestVersion, String validTo);
+
+	/**
+	 * Retires a document whose source was deleted: every version is flagged
+	 * {@code is_latest=false}, so default searches no longer return it, but the chunks stay
+	 * and can still be found with an explicit version.
+	 *
+	 * @return the number of chunks that were newly marked
+	 */
+	default int retireAll(String docId, String validTo) {
+		return supersedeOlderVersions(docId, Integer.MAX_VALUE, validTo);
+	}
 
 }
