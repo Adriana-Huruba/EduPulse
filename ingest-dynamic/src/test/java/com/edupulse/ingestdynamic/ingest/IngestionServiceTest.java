@@ -64,7 +64,7 @@ class IngestionServiceTest {
 				server.url("/api"), server.url("/raw"), 10);
 		HttpSourceFetcher fetcher = new HttpSourceFetcher(properties);
 		service = new IngestionService(fetcher, new GitHubRepoResolver(fetcher, properties), new HtmlExtractor(),
-				new PdfExtractor(), new PlainTextExtractor(), vectorStore, properties);
+				new PdfExtractor(), new PlainTextExtractor(), vectorStore, mock(DocumentVersions.class), properties);
 	}
 
 	@AfterEach
@@ -108,8 +108,13 @@ class IngestionServiceTest {
 					.containsEntry(MetadataKeys.CHUNK_INDEX, i)
 					.containsEntry(MetadataKeys.SOURCE_URL, url)
 					.containsKey(MetadataKeys.CHECKSUM)
-					.containsKey(MetadataKeys.FETCH_DATE);
+					.containsKey(MetadataKeys.FETCH_DATE)
+					.containsEntry(MetadataKeys.IS_LATEST, true)
+					.containsEntry(MetadataKeys.CHUNK_COUNT, stored.size())
+					.doesNotContainKey(MetadataKeys.VALID_TO);
 			assertThat(Instant.parse((String) chunk.getMetadata().get(MetadataKeys.FETCH_DATE))).isNotNull();
+			assertThat(chunk.getMetadata().get(MetadataKeys.VALID_FROM))
+					.isEqualTo(chunk.getMetadata().get(MetadataKeys.FETCH_DATE));
 			assertThat(chunk.getText()).doesNotContain("NAV_MENU", "COOKIE_NOTICE", "FOOTER_TEXT", "TRACKING_JS");
 		}
 		String allText = String.join(" ", stored.stream().map(Document::getText).toList());
@@ -220,21 +225,6 @@ class IngestionServiceTest {
 		service.ingestAll(List.of(new SourceRequest(server.url("/missing"), null)));
 
 		verifyNoInteractions(vectorStore);
-	}
-
-	@Test
-	void ingestingTheSameUrlAgainProducesTheSameChunkIds() {
-		server.respond("/guide.html", 200, "text/html", HTML_PAGE);
-		SourceRequest request = new SourceRequest(server.url("/guide.html"), null);
-
-		service.ingestAll(List.of(request));
-		service.ingestAll(List.of(request));
-
-		List<List<Document>> batches = storedBatches();
-		assertThat(batches).hasSize(2);
-		assertThat(batches.get(0)).extracting(Document::getId)
-				.containsExactlyElementsOf(batches.get(1).stream().map(Document::getId).toList())
-				.doesNotHaveDuplicates();
 	}
 
 	@Test

@@ -35,7 +35,14 @@ public final class StubServer implements AutoCloseable {
 		respond(path, status, contentType, body.getBytes(StandardCharsets.UTF_8));
 	}
 
+	/** Serves {@code body} at {@code path}, replacing an earlier response for the same path (a page that changed). */
 	public void respond(String path, int status, String contentType, byte[] body) {
+		try {
+			server.removeContext(path);
+		}
+		catch (IllegalArgumentException notRegistered) {
+			// first response for this path
+		}
 		server.createContext(path, exchange -> {
 			exchange.getResponseHeaders().add("Content-Type", contentType);
 			exchange.sendResponseHeaders(status, body.length == 0 ? -1 : body.length);

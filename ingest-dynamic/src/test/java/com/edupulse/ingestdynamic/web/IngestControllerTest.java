@@ -36,7 +36,7 @@ class IngestControllerTest {
 	@Test
 	void returnsPerSourceResults() throws Exception {
 		when(service.ingestAll(anyList())).thenReturn(BatchResult.of(List.of(
-				new SourceResult("https://example.org/a", SourceResult.Status.OK, 1, 4, null),
+				new SourceResult("https://example.org/a", SourceResult.Status.OK, 1, 0, 4, 1, null),
 				SourceResult.failed("https://example.org/b", "HTTP 404 from https://example.org/b"))));
 
 		mvc.perform(post("/ingest/urls")
@@ -50,6 +50,7 @@ class IngestControllerTest {
 				.andExpect(jsonPath("$.failed").value(1))
 				.andExpect(jsonPath("$.results[0].status").value("OK"))
 				.andExpect(jsonPath("$.results[0].chunks").value(4))
+				.andExpect(jsonPath("$.results[0].version").value(1))
 				.andExpect(jsonPath("$.results[1].status").value("FAILED"))
 				.andExpect(jsonPath("$.results[1].error").value("HTTP 404 from https://example.org/b"));
 		verify(service).ingestAll(anyList());

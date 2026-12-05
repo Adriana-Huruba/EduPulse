@@ -4,7 +4,7 @@ A RAG (retrieval-augmented generation) system split into Spring Boot microservic
 
 **Epic 1: RAG, deadline December 7.** Each story has its own microservice.
 
-> **Current state:** Story 1, Task 1 (PDF ingestion in `ingest-static`) and Story 2, Task 1 (internet ingestion in `ingest-dynamic`) are implemented with automated tests. All other story tasks are still at baseline. See [Story status](#story-status).
+> **Current state:** Story 1, Task 1 (PDF ingestion in `ingest-static`) and Story 2, Tasks 1 and 2 (internet ingestion and versioning in `ingest-dynamic`) are implemented with automated tests. All other story tasks are still at baseline. See [Story status](#story-status).
 
 ---
 
@@ -97,15 +97,15 @@ Bound via `IngestProperties` (`app.ingest.*`):
 
 ### `ingest-dynamic` and placeholder variables
 
-The `ingest-dynamic` variables below are bound to `IngestProperties` (`app.ingest.*`), but the allowlist, private-network block, size and timeout are only enforced in Story 2, Task 4. For `retrieval-pre` and `retrieval-post`, **no code reads the variables yet**. Map them to your own properties when you implement the remaining stories.
+The `ingest-dynamic` variables below are bound to `IngestProperties` (`app.ingest.*`). The size limit and timeout are already applied by `HttpSourceFetcher`; the allowlist and private-network block are only enforced in Story 2, Task 4. For `retrieval-pre` and `retrieval-post`, **no code reads the variables yet**. Map them to your own properties when you implement the remaining stories.
 
 | Variable | Default | Service |
 |---|---|---|
 | `APP_CHUNK_SIZE`, `APP_CHUNK_OVERLAP` | 800, 100 | `ingest-static` (bound), `ingest-dynamic` (bound) |
 | `APP_INGEST_BLOCK_PRIVATE_NETWORKS` | `true` | `ingest-dynamic` (bound, not enforced until Task 4) |
 | `APP_INGEST_ALLOWED_DOMAINS` | empty | `ingest-dynamic` (bound, not enforced until Task 4) |
-| `APP_INGEST_MAX_BYTES` | 10485760 | `ingest-dynamic` (bound, not enforced until Task 4) |
-| `APP_INGEST_TIMEOUT_SECONDS` | 15 | `ingest-dynamic` (bound, not enforced until Task 4) |
+| `APP_INGEST_MAX_BYTES` | 10485760 | `ingest-dynamic` (enforced by the fetcher) |
+| `APP_INGEST_TIMEOUT_SECONDS` | 15 | `ingest-dynamic` (enforced by the fetcher) |
 | `APP_QUERY_EXPANSION_VARIANTS` | 3 | `retrieval-pre` |
 | `APP_RERANK_TOP_N`, `APP_RERANK_TOP_K` | 20, 5 | `retrieval-post` |
 | `APP_SIMILARITY_THRESHOLD` | 0.5 | `retrieval-post` |
@@ -214,7 +214,7 @@ Legend: **Done** / **Skeleton** (the module exists and runs but has no feature c
 
 ### Story 2: Dynamic ingestion resources (`ingest-dynamic`, port 8082)
 
-**Present now:** internet ingestion (Task 1, below), plus Eureka registration and datasource and embedding configuration. It does **not** create the vector table. The `VENDOR_WEBHOOK_SECRET` variable is wired in through Compose but nothing reads it yet.
+**Present now:** internet ingestion (Task 1) and versioning (Task 2), both below, plus Eureka registration and datasource and embedding configuration. It does **not** create the vector table. The `VENDOR_WEBHOOK_SECRET` variable is wired in through Compose but nothing reads it yet.
 
 #### Task 1: Internet ingestion
 
@@ -235,11 +235,11 @@ curl.exe -X POST http://localhost:8080/ingest-dynamic/ingest/urls -H "Content-Ty
 ```json
 { "total": 3, "ok": 2, "partial": 0, "failed": 1,
   "results": [
-    { "url": "...", "status": "OK", "documents": 1, "chunks": 12, "error": null },
-    { "url": "...", "status": "FAILED", "documents": 0, "chunks": 0, "error": "HTTP 404 from ..." } ] }
+    { "url": "...", "status": "OK", "documents": 1, "unchanged": 0, "chunks": 12, "version": 1, "error": null },
+    { "url": "...", "status": "FAILED", "documents": 0, "unchanged": 0, "chunks": 0, "version": null, "error": "HTTP 404 from ..." } ] }
 ```
 
-`PARTIAL` means some files of a repository failed while others were stored. Each failure is logged with its URL and reason.
+`PARTIAL` means some files of a repository failed while others were stored. Each failure is logged with its URL and reason. `documents` counts new versions written and `unchanged` counts documents skipped because their content is the same as the stored version (`version` is `null` for repositories, where every file has its own).
 
 How it works:
 
@@ -249,33 +249,76 @@ How it works:
 | Extract | `HtmlExtractor`, `PdfExtractor`, `PlainTextExtractor` | HTML: picks `<main>`/`<article>`, removes `nav`, `footer`, `aside`, scripts, styles, forms controls, dialogs and elements named like cookie/consent/GDPR banners. PDF: one section per page. |
 | Repository docs | `GitHubRepoResolver` | github.com only. Ingests the top-level `README*` and every `.md`, `.markdown`, `.txt`, `.rst`, `.adoc` file under `docs/`, up to `app.ingest.repo-max-files` (25). Uses the git tree API and `raw.githubusercontent.com`. |
 | Chunk | `TextChunker` | Keeps paragraphs together, splits long ones at whitespace, repeats `APP_CHUNK_OVERLAP` characters at the start of each next chunk. Sizes are in **characters**, not tokens. |
-| Store | `IngestionService` | Calls `VectorStore.add`. Chunk ids are deterministic (hash of `doc_id`, version, `chunk_index`), so ingesting the same URL again overwrites instead of duplicating. |
+| Store | `IngestionService` | Calls `VectorStore.add`. Chunk ids are deterministic (hash of `doc_id`, version, `chunk_index`). Re-ingesting a URL stores a new version only if its content changed (Task 2). |
 
 Metadata on every chunk (the names are in `MetadataKeys` and must stay the same across services):
 
 | Key | Value |
 |---|---|
 | `doc_id` | Stable hash of the normalized URL |
-| `version` | Always `1` until Task 2 |
+| `version` | `1` for the first ingestion, then `+1` each time the content changes (Task 2) |
 | `source` | The URL asked for (for repositories, the GitHub page of the file) |
 | `page` | Page number for PDFs, `1` otherwise |
 | `chunk_index` | 0-based position within the document |
-| `checksum` | SHA-256 of the downloaded bytes |
+| `checksum` | SHA-256 of the **extracted text**, not of the downloaded bytes, so a changed menu or banner does not count as a new version |
 | `source_url` | The URL actually fetched, after redirects |
 | `fetch_date` | ISO-8601 time of the download |
+| `is_latest` | `true` on the newest version, `false` on older ones (Task 2) |
+| `valid_from` | ISO-8601 time this version became the valid one (its fetch date) |
+| `valid_to` | ISO-8601 time a newer version replaced it. Only on older versions |
+| `chunk_count` | Chunks in this version; detects a version that was only partly written |
 
 Known limits of Task 1:
-- If a page later shrinks, chunks beyond the new last index are **not** removed. Replacing old chunks is Task 2 (versioning).
 - The allowlist, HTTPS-only rule, private-network (SSRF) block and content-type allowlist are **not enforced yet** (Task 4). Until then this endpoint will fetch any URL it is given, so do not expose it publicly.
 - Pages that need JavaScript to render are not supported, and neither are scanned PDFs without a text layer.
 - Request handling is synchronous and one source at a time; keep batches small (at most 50 sources are accepted).
 
-Tests (no database or Ollama needed): `TextChunkerTest`, `HtmlExtractorTest`, `PdfExtractorTest`, `HttpSourceFetcherTest`, `DocIdsTest`, `IngestionServiceTest` (real HTTP against a local stub server and a mocked vector store: web page, remote PDF, GitHub repository, partial failure, a batch with several failing sources, repeat ingestion) and `IngestControllerTest`. The Spring context test needs a database, as for the other services.
+Tests (no database or Ollama needed): `TextChunkerTest`, `HtmlExtractorTest`, `PdfExtractorTest`, `HttpSourceFetcherTest`, `DocIdsTest`, `IngestionServiceTest` (real HTTP against a local stub server and a mocked vector store: web page, remote PDF, GitHub repository, partial failure, a batch with several failing sources) and `IngestControllerTest`. The Spring context test needs a database, as for the other services.
+
+#### Task 2: Versioning
+
+Ingesting a URL again compares the **extracted text** with the stored latest version (by checksum):
+
+- **Unchanged:** nothing is embedded or written; the result reports `unchanged: 1` and the current `version`.
+- **Changed:** the new content is stored as version `n+1` with `is_latest=true` and `valid_from`. Only after that are all older chunks of the document updated to `is_latest=false` with `valid_to` set to the new `valid_from`. The old chunks stay in the store. Chunk ids include the version, so versions never overwrite each other.
+- **Failure safety:** the new version is written before the old one is flagged, so a failure in between never leaves the document missing from search. It can leave two versions flagged latest until the same content is ingested again, which repairs the flags (and is logged). A version with fewer chunks than its `chunk_count` (an interrupted write) is written again under the same number instead of creating a new version.
+
+Search that respects versions: `GET /ingest-dynamic/documents/search` (gateway) / `GET /documents/search`.
+
+| Parameter | Meaning |
+|---|---|
+| `q` | The query (required, at most 1000 characters) |
+| `version` | Optional. Without it only chunks with `is_latest=true` are searched. With it, only chunks of that exact version, so older content comes back |
+| `docId` | Optional. Restricts the search to one document (32 hex characters, the `doc_id` of the hits) |
+| `topK` | Optional, 1 to 50, default 5 |
+
+```powershell
+curl.exe "http://localhost:8080/ingest-dynamic/documents/search?q=refund+policy"
+curl.exe "http://localhost:8080/ingest-dynamic/documents/search?q=refund+policy&version=1&docId=<doc_id>"
+```
+
+Each hit carries `docId`, `version`, `isLatest`, `validFrom`, `validTo` and `sourceUrl`. Bad parameters are a `400` with an `error` message.
+
+Known limits of Task 2:
+- Only this service's search defaults to the latest version. `retrieval-pre` and `retrieval-post` do not add an `is_latest` filter themselves (`retrieval-pre` already accepts `is_latest:eq:true` as an explicit filter). Chunks written by `ingest-static` have no `is_latest` key, so a blanket `is_latest = true` filter there would hide them.
+- Documents ingested before this change have no `chunk_count` and a checksum of the downloaded bytes, so their first re-ingestion creates version 2.
+- Two simultaneous ingestions of the same URL are not serialized.
+
+Checked against a real database (December 5): `ingest-dynamic` ran locally against a throwaway `pgvector/pgvector:pg17` container with real `nomic-embed-text` embeddings, ingesting a page served by a local stub server that was changed between ingests. Results:
+- The first ingest gave version 1, and re-ingesting the same page gave `unchanged: 1` with nothing written.
+- After the page changed, version 2 was stored. All six chunks of the old version were flagged `is_latest=false` with `valid_to` equal to the new `valid_from`, and the six chunks of version 2 were `is_latest=true`.
+- `GET /documents/search` returned only the 14-day text by default, `version=1` returned the 30-day text, `version=3` returned `[]`, and `version=0` was a `400`.
+- After one chunk of version 2 was deleted, the next ingest logged "incomplete (5 of 6 chunks)" and rewrote it as version 2 again, with no version 3.
+- The `metadata` column is `json`, so the `::jsonb` update is needed.
+
+Not checked: the repair after a failed flagging (covered only by `VersioningTest`), a GitHub repository, and running through the gateway and Eureka.
+
+Tests (`VersioningTest`, `DocumentSearchControllerTest`, run against `InMemoryChunkStore`, a test double that evaluates the same metadata filters): first version, unchanged content, changed menu only, two versions of one document (old chunks kept and flagged, default search returns only the latest, explicit `version=1` returns the old text), three versions, a failed write, a failed flagging that the next ingestion repairs, a partly written version, per-file versions in a repository, and request validation.
 
 | Task | Status |
 |---|---|
 | 1. Internet ingestion (pages, files, third-party repos) with boilerplate cleanup | Implemented and unit/integration tested. **Not yet run against a real database and real websites.** |
-| 2. Versioning with `version` / `is_latest` metadata, retrieval defaults to latest | Not started |
+| 2. Versioning with `version` / `is_latest` metadata, retrieval defaults to latest | Implemented, unit tested with two (and three) versions of one document, and run once end to end against a real pgvector database and Ollama (see [Task 2](#task-2-versioning)). |
 | 3. Automation: file watcher and signed vendor webhook receiver with a retry queue | Not started. The watcher and retry-queue libraries are not added yet. |
 | 4. Security: SSRF protection, domain allowlist, size and content-type limits, sanitization | Not started |
 

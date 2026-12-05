@@ -7,6 +7,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,8 +35,11 @@ public class IngestionService {
 
 	private static final Logger log = LoggerFactory.getLogger(IngestionService.class);
 
-	/** Versioning is Story 2, Task 2. Until then every document is version 1. */
 	static final int INITIAL_VERSION = 1;
+
+	/** What happened to one document: the version now stored, the chunks written and whether nothing changed. */
+	private record DocumentOutcome(int version, int chunks, boolean unchanged) {
+	}
 
 	private final SourceFetcher fetcher;
 
@@ -48,17 +53,20 @@ public class IngestionService {
 
 	private final VectorStore vectorStore;
 
+	private final DocumentVersions versions;
+
 	private final TextChunker chunker;
 
 	public IngestionService(SourceFetcher fetcher, GitHubRepoResolver repoResolver, HtmlExtractor htmlExtractor,
 			PdfExtractor pdfExtractor, PlainTextExtractor textExtractor, VectorStore vectorStore,
-			IngestProperties properties) {
+			DocumentVersions versions, IngestProperties properties) {
 		this.fetcher = fetcher;
 		this.repoResolver = repoResolver;
 		this.htmlExtractor = htmlExtractor;
 		this.pdfExtractor = pdfExtractor;
 		this.textExtractor = textExtractor;
 		this.vectorStore = vectorStore;
+		this.versions = versions;
 		this.chunker = new TextChunker(properties.chunkSize(), properties.chunkOverlap());
 	}
 
@@ -79,8 +87,9 @@ public class IngestionService {
 			if (source.effectiveType() == SourceType.GITHUB_REPO) {
 				return ingestRepo(url);
 			}
-			int chunks = ingestDocument(url, url, source.effectiveType());
-			return new SourceResult(url, SourceResult.Status.OK, 1, chunks, null);
+			DocumentOutcome outcome = ingestDocument(url, url, source.effectiveType());
+			return new SourceResult(url, SourceResult.Status.OK, outcome.unchanged() ? 0 : 1,
+					outcome.unchanged() ? 1 : 0, outcome.chunks(), outcome.version(), null);
 		}
 		catch (Exception ex) {
 			log.error("Ingestion failed for {}: {}", url, ex.getMessage(), ex);
@@ -91,12 +100,19 @@ public class IngestionService {
 	private SourceResult ingestRepo(String repoUrl) {
 		List<GitHubRepoResolver.RepoFile> files = repoResolver.resolve(repoUrl);
 		int documents = 0;
+		int unchanged = 0;
 		int chunks = 0;
 		List<String> errors = new ArrayList<>();
 		for (GitHubRepoResolver.RepoFile file : files) {
 			try {
-				chunks += ingestDocument(file.rawUrl(), file.htmlUrl(), SourceType.TEXT);
-				documents++;
+				DocumentOutcome outcome = ingestDocument(file.rawUrl(), file.htmlUrl(), SourceType.TEXT);
+				chunks += outcome.chunks();
+				if (outcome.unchanged()) {
+					unchanged++;
+				}
+				else {
+					documents++;
+				}
 			}
 			catch (Exception ex) {
 				log.error("Ingestion failed for {} (file of {}): {}", file.path(), repoUrl, ex.getMessage(), ex);
@@ -104,18 +120,24 @@ public class IngestionService {
 			}
 		}
 		SourceResult.Status status = errors.isEmpty() ? SourceResult.Status.OK
-				: documents == 0 ? SourceResult.Status.FAILED : SourceResult.Status.PARTIAL;
-		return new SourceResult(repoUrl, status, documents, chunks, errors.isEmpty() ? null : String.join("; ", errors));
+				: documents + unchanged == 0 ? SourceResult.Status.FAILED : SourceResult.Status.PARTIAL;
+		return new SourceResult(repoUrl, status, documents, unchanged, chunks, null,
+				errors.isEmpty() ? null : String.join("; ", errors));
 	}
 
 	/**
-	 * Fetches one document and stores its chunks.
+	 * Fetches one document and stores it as a new version when its content changed.
+	 *
+	 * <p>The stored version is compared by a checksum of the extracted text, so a change in the
+	 * navigation, footer or cookie banner (which is removed anyway) does not create a version.
+	 * A new version is written first and the older ones are flagged {@code is_latest=false}
+	 * afterwards, so a failure in between leaves the document findable, never missing. The next
+	 * ingestion of the same content repairs the flags.
 	 *
 	 * @param fetchUrl what to download; also the basis of the stable doc_id
 	 * @param source the human-facing origin recorded in the {@code source} metadata
-	 * @return the number of chunks stored
 	 */
-	private int ingestDocument(String fetchUrl, String source, SourceType type) {
+	private DocumentOutcome ingestDocument(String fetchUrl, String source, SourceType type) {
 		FetchedResource resource = fetcher.fetch(fetchUrl);
 		ExtractedContent content = extract(resource, type);
 		if (content.isEmpty()) {
@@ -123,34 +145,73 @@ public class IngestionService {
 		}
 
 		String docId = DocIds.forUrl(fetchUrl);
-		String checksum = DocIds.sha256(resource.body());
+		String checksum = DocIds.sha256(content.sections().stream()
+				.map(ExtractedContent.Section::text)
+				.collect(Collectors.joining("\n"))
+				.getBytes(StandardCharsets.UTF_8));
 		String fetchDate = resource.fetchedAt().toString();
 
-		List<Document> documents = new ArrayList<>();
-		int chunkIndex = 0;
+		Optional<DocumentVersions.StoredVersion> stored = versions.findLatest(docId);
+		boolean sameContent = stored.isPresent() && stored.get().checksum().equals(checksum);
+		if (sameContent && stored.get().isComplete()) {
+			int version = stored.get().version();
+			int repaired = versions.supersedeOlderVersions(docId, version, fetchDate);
+			if (repaired > 0) {
+				log.warn("Repaired {} chunks of older versions of {} that were still flagged as latest", repaired,
+						resource.url());
+			}
+			log.info("Skipped {} (doc_id {}): unchanged since version {}", resource.url(), docId, version);
+			return new DocumentOutcome(version, 0, true);
+		}
+		int version = stored.isEmpty() ? INITIAL_VERSION
+				: sameContent ? stored.get().version() : stored.get().version() + 1;
+		if (sameContent) {
+			log.warn("Version {} of {} (doc_id {}) is incomplete ({} of {} chunks), writing it again", version,
+					resource.url(), docId, stored.get().storedChunks(), stored.get().expectedChunks());
+		}
+
+		List<String> pieces = new ArrayList<>();
+		List<Integer> pages = new ArrayList<>();
 		for (ExtractedContent.Section section : content.sections()) {
 			for (String text : chunker.chunk(section.text())) {
-				Map<String, Object> metadata = new LinkedHashMap<>();
-				metadata.put(MetadataKeys.DOC_ID, docId);
-				metadata.put(MetadataKeys.VERSION, INITIAL_VERSION);
-				metadata.put(MetadataKeys.SOURCE, source);
-				metadata.put(MetadataKeys.PAGE, section.page());
-				metadata.put(MetadataKeys.CHUNK_INDEX, chunkIndex);
-				metadata.put(MetadataKeys.CHECKSUM, checksum);
-				metadata.put(MetadataKeys.SOURCE_URL, resource.url());
-				metadata.put(MetadataKeys.FETCH_DATE, fetchDate);
-				documents.add(Document.builder()
-						.id(DocIds.chunkId(docId, INITIAL_VERSION, chunkIndex))
-						.text(text)
-						.metadata(metadata)
-						.build());
-				chunkIndex++;
+				pieces.add(text);
+				pages.add(section.page());
 			}
 		}
 
+		List<Document> documents = new ArrayList<>();
+		for (int chunkIndex = 0; chunkIndex < pieces.size(); chunkIndex++) {
+			Map<String, Object> metadata = new LinkedHashMap<>();
+			metadata.put(MetadataKeys.DOC_ID, docId);
+			metadata.put(MetadataKeys.VERSION, version);
+			metadata.put(MetadataKeys.SOURCE, source);
+			metadata.put(MetadataKeys.PAGE, pages.get(chunkIndex));
+			metadata.put(MetadataKeys.CHUNK_INDEX, chunkIndex);
+			metadata.put(MetadataKeys.CHECKSUM, checksum);
+			metadata.put(MetadataKeys.SOURCE_URL, resource.url());
+			metadata.put(MetadataKeys.FETCH_DATE, fetchDate);
+			metadata.put(MetadataKeys.IS_LATEST, true);
+			metadata.put(MetadataKeys.VALID_FROM, fetchDate);
+			metadata.put(MetadataKeys.CHUNK_COUNT, pieces.size());
+			documents.add(Document.builder()
+					.id(DocIds.chunkId(docId, version, chunkIndex))
+					.text(pieces.get(chunkIndex))
+					.metadata(metadata)
+					.build());
+		}
+
 		vectorStore.add(documents);
-		log.info("Ingested {} ({} chunks, doc_id {})", resource.url(), documents.size(), docId);
-		return documents.size();
+		int superseded;
+		try {
+			superseded = versions.supersedeOlderVersions(docId, version, fetchDate);
+		}
+		catch (RuntimeException ex) {
+			throw new IllegalStateException("Version " + version + " of " + resource.url()
+					+ " was stored, but flagging the older versions as superseded failed: " + ex.getMessage(), ex);
+		}
+		log.info("Ingested {} as version {} ({} chunks, {} chunks of older versions kept as not latest, doc_id {})",
+				resource.url(), version, documents.size(), superseded, docId);
+		return new DocumentOutcome(version, documents.size(), false);
 	}
 
 	private ExtractedContent extract(FetchedResource resource, SourceType requested) {
