@@ -128,9 +128,14 @@ services:
     environment:
       <<: [*db-env, *ai-env, *eureka-env]
       SERVER_PORT: "8084"
+      APP_RERANK_ENABLED: ${APP_RERANK_ENABLED:-true}
       APP_RERANK_TOP_N: ${APP_RERANK_TOP_N:-20}
       APP_RERANK_TOP_K: ${APP_RERANK_TOP_K:-5}
+      APP_STITCH_ENABLED: ${APP_STITCH_ENABLED:-true}
+      APP_STITCH_MAX_TOKEN_BUDGET: ${APP_STITCH_MAX_TOKEN_BUDGET:-2000}
       APP_SIMILARITY_THRESHOLD: ${APP_SIMILARITY_THRESHOLD:-0.5}
+      APP_CHAT_MODEL: ${APP_CHAT_MODEL:-llama3.2}
+      APP_GROUNDING_CHAT_ENABLED: ${APP_GROUNDING_CHAT_ENABLED:-true}
 
   # The only public entry point
   api-gateway:

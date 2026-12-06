@@ -1,0 +1,41 @@
+name: Story 4 Evaluation Regression Gate
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'retrieval-post/**'
+      - 'docker-compose.yml'
+      - '.github/workflows/story4-eval-regression.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'retrieval-post/**'
+      - '.github/workflows/story4-eval-regression.yml'
+
+jobs:
+  story4-tests-and-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Cache pinned ONNX reranker weights
+        uses: actions/cache@v4
+        with:
+          path: retrieval-post/models
+          key: onnx-reranker-cross-encoder-ms-marco-MiniLM-L6-v2-233902d25c44
+
+      - name: Run Story 4 unit, controller, benchmark, and regression tests
+        working-directory: retrieval-post
+        run: ./mvnw -B test -Dtest=!RetrievalPostApplicationTests
+
+      - name: Run one-command evaluation regression gate
+        run: ./retrieval-post/scripts/run-eval.sh

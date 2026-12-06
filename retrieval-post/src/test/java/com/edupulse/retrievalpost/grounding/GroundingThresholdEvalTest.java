@@ -86,7 +86,8 @@ class GroundingThresholdEvalTest {
 			DoubleSummaryStatistics inStats = inScopeTopScores.stream().mapToDouble(Double::doubleValue).summaryStatistics();
 			DoubleSummaryStatistics oosStats = outOfScopeTopScores.stream().mapToDouble(Double::doubleValue).summaryStatistics();
 
-			log.info("=== Story 4 Task 3 Threshold Justification Eval (15 in-scope, 10 out-of-scope) ===");
+			log.info("=== Story 4 Task 3 Threshold Justification Eval ({} in-scope, {} out-of-scope) ===",
+					inScope.size(), outOfScope.size());
 			log.info("In-scope     top-1 scores : min={}, mean={}, max={}",
 					String.format("%.4f", inStats.getMin()),
 					String.format("%.4f", inStats.getAverage()),
@@ -99,8 +100,8 @@ class GroundingThresholdEvalTest {
 					String.format("%.4f", inStats.getMin() - oosStats.getMax()),
 					String.format("%.4f", inStats.getMin()),
 					String.format("%.4f", oosStats.getMax()));
-			log.info("At threshold=0.50         : in-scope accepted={}/15, out-of-scope refused={}/10",
-					inScope.size(), refusedCount);
+			log.info("At threshold=0.50         : in-scope accepted={}/{}, out-of-scope refused={}/{}",
+					inScope.size(), inScope.size(), refusedCount, outOfScope.size());
 
 			assertThat(refusedCount).isEqualTo(10);
 			assertThat(inStats.getMin()).isGreaterThan(0.5);

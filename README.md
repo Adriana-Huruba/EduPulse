@@ -97,7 +97,7 @@ Bound via `IngestProperties` (`app.ingest.*`):
 
 ### `ingest-dynamic` and placeholder variables
 
-The `ingest-dynamic` variables below are bound to `IngestProperties` (`app.ingest.*`). The URL rules, size limit, timeout and content-type check are all applied by `HttpSourceFetcher` and `UrlPolicy` (Story 2, Task 4). For `retrieval-pre` and `retrieval-post`, **no code reads the variables yet**. Map them to your own properties when you implement the remaining stories.
+The `ingest-dynamic` variables below are bound to `IngestProperties` (`app.ingest.*`). The URL rules, size limit, timeout and content-type check are all applied by `HttpSourceFetcher` and `UrlPolicy` (Story 2, Task 4). The `retrieval-post` variables are bound to `RerankProperties`, `StitchProperties`, and `GroundingProperties` (Story 4). For `retrieval-pre`, `APP_QUERY_EXPANSION_VARIANTS` is still a placeholder until Task 4 is implemented.
 
 | Variable | Default | Service |
 |---|---|---|
@@ -112,9 +112,10 @@ The `ingest-dynamic` variables below are bound to `IngestProperties` (`app.inges
 | `APP_WATCH_DIR` | `/incoming` (Compose) | `ingest-dynamic` (folder the watcher scans; blank turns it off) |
 | `APP_WATCH_INTERVAL_SECONDS` | 5 | `ingest-dynamic` (time between scans) |
 | `APP_JOB_MAX_ATTEMPTS`, `APP_JOB_INITIAL_BACKOFF_SECONDS` | 4, 2 | `ingest-dynamic` (retry queue: runs per job, wait before the first retry; doubles each time up to 5 minutes) |
-| `APP_QUERY_EXPANSION_VARIANTS` | 3 | `retrieval-pre` |
-| `APP_RERANK_TOP_N`, `APP_RERANK_TOP_K` | 20, 5 | `retrieval-post` |
-| `APP_SIMILARITY_THRESHOLD` | 0.5 | `retrieval-post` |
+| `APP_QUERY_EXPANSION_VARIANTS` | 3 | `retrieval-pre` (placeholder) |
+| `APP_RERANK_ENABLED`, `APP_RERANK_TOP_N`, `APP_RERANK_TOP_K` | `true`, 20, 5 | `retrieval-post` (bound to `app.rerank.*`) |
+| `APP_STITCH_ENABLED`, `APP_STITCH_MAX_TOKEN_BUDGET` | `true`, 2000 | `retrieval-post` (bound to `app.stitch.*`) |
+| `APP_SIMILARITY_THRESHOLD`, `APP_CHAT_MODEL`, `APP_GROUNDING_CHAT_ENABLED` | `0.5`, `llama3.2`, `true` | `retrieval-post` (bound to `app.grounding.*` / `spring.ai.ollama.chat.options.model`) |
 
 > **Local runs:** with the defaults, `ingest-dynamic` refuses `http://localhost/...`. To ingest from a server on your own machine, set `APP_INGEST_REQUIRE_HTTPS=false` and `APP_INGEST_BLOCK_PRIVATE_NETWORKS=false` (each logs a startup warning). Never do that on a deployment that others can reach.
 
@@ -438,14 +439,16 @@ Query normalization removes leading polite phrases and trailing question marks u
 
 ### Story 4: Post-retrieval and grounding (`retrieval-post`, port 8084)
 
-**Present now:** the Spring Boot module with embedding and pgvector dependencies, Eureka registration, and datasource and embedding configuration. The assignment expects `classpath:eval/golden-set.json`, which **does not exist yet**. No cross-encoder reranker library has been chosen or added.
+**Present now:** full Story 4 implementation — pinned in-process ONNX cross-encoder reranker (`cross-encoder/ms-marco-MiniLM-L6-v2` at commit `233902d25c440f23af6f7d6e94d2946bac0bee0a` with SHA-256 verification and fallback to original order), same-document neighbor stitching with overlap deduplication and strict token budget, `[SOURCE N | source | version | page]` citation headers with grounded prompting and `0.50` similarity-threshold `"I don't know."` refusal gate, and a 36-question evaluation harness with committed baseline report and pre-merge regression gate.
 
 | Task | Status |
 |---|---|
-| 1. Reranker (cross-encoder): retrieve wider top-k, rerank to a few | Not started |
-| 2. Neighbor stitching using `chunk_index`, with overlap deduplication and a token budget | Not started |
-| 3. Citation headers and a grounded prompt with the similarity-threshold "I don't know" fallback | Not started |
-| 4. Evaluation harness: golden Q&A set, recall@k, MRR, faithfulness, regression run before merge | Not started |
+| 1. Reranker (cross-encoder): retrieve wider top-k, rerank to a few | **Done** (`MRR@5` `0.8264 -> 0.9375`, `Recall@1` `0.6667 -> 0.8750`, ~190 ms CPU latency, fallback tested) |
+| 2. Neighbor stitching using `chunk_index`, with overlap deduplication and a token budget | **Done** (same-doc/version isolation, overlap dedup, token budget, first/last/single-chunk tests) |
+| 3. Citation headers and a grounded prompt with the similarity-threshold "I don't know" fallback | **Done** (`source`/`version`/`page` headers, grounded prompt, `24/24` in-scope accepted, `10/10` out-of-scope refused) |
+| 4. Evaluation harness: golden Q&A set, recall@k, MRR, faithfulness, regression run before merge | **Done** (36-question golden set, `run-eval.ps1`/`run-eval.sh`, committed baseline report, CI regression workflow) |
+
+Run the one-command regression check with `.\retrieval-post\scripts\run-eval.ps1` (Windows) or `./retrieval-post/scripts/run-eval.sh` (Linux/macOS/CI). See the [module README](retrieval-post/README.md) for full configuration, REST endpoints, eval numbers, and test commands.
 
 ---
 

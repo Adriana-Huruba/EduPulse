@@ -14,12 +14,13 @@ $ErrorActionPreference = "Stop"
 $ModuleDir = Split-Path -Parent $PSScriptRoot
 Push-Location $ModuleDir
 try {
+    $mvnCmd = if (Get-Command mvn -ErrorAction SilentlyContinue) { "mvn" } else { ".\mvnw.cmd" }
     if ($WriteBaseline) {
-        mvn -B -q compile dependency:build-classpath "-Dmdep.outputFile=target/eval.cp"
+        & $mvnCmd -B -q compile dependency:build-classpath "-Dmdep.outputFile=target/eval.cp"
         $cp = "target/classes;" + (Get-Content -Raw "target/eval.cp").Trim()
         java -cp $cp com.edupulse.retrievalpost.eval.EvalCliMain --write-baseline "eval/reports/baseline-report.json"
     } else {
-        mvn -B test "-Dtest=EvaluationRegressionTest"
+        & $mvnCmd -B test "-Dtest=EvaluationRegressionTest"
     }
     if ($LASTEXITCODE -ne 0) {
         exit $LASTEXITCODE

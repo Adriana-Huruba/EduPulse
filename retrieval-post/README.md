@@ -56,25 +56,24 @@ No secrets are stored in this repository. All reranker settings are bound to `Re
 
 ### Measured Quality & Latency (Golden Set Benchmark)
 
-Measured by `OnnxCrossEncoderGoldenSetBenchmarkTest` on the 15-question EduPulse compliance golden set (`src/main/resources/eval/golden-set.json`) over 40 compliance chunks (`src/main/resources/eval/corpus/compliance-chunks.json`), retrieving `topN=20` and reranking down to `topK=5` on CPU:
+Measured by `OnnxCrossEncoderGoldenSetBenchmarkTest` on the 24 answerable questions in the EduPulse compliance golden set (`src/main/resources/eval/golden-set.json`, 36 questions total) over 40 compliance chunks (`src/main/resources/eval/corpus/compliance-chunks.json`), retrieving `topN=20` and reranking down to `topK=5` on CPU:
 
 | Metric | Baseline (No Reranking) | With Cross-Encoder Reranking | Delta |
 |---|---:|---:|---:|
-| **MRR@5** | `0.7222` | **`0.9000`** | **+0.1778 (+24.6%)** |
-| **Recall@1** | `0.4667` | **`0.8000`** | **+0.3333 (+71.4%)** |
+| **MRR@5** | `0.8264` | **`0.9375`** | **+0.1111 (+13.4%)** |
+| **Recall@1** | `0.6667` | **`0.8750`** | **+0.2083 (+31.2%)** |
 | **Recall@5** | `1.0000` | `1.0000` | `0.0000` |
 
 **Added latency (20 candidates -> top 5, steady-state CPU inference):**
 
 | Measurement | Latency |
 |---|---:|
-| Cold-start ONNX session load (from local disk cache) | `401 ms` |
-| Steady-state **mean** per query | **`154.1 ms`** |
-| Steady-state **p50** per query | **`153 ms`** |
-| Steady-state **p95** per query | **`240 ms`** |
-| Steady-state **max** per query | **`240 ms`** |
+| Cold-start ONNX session load (from local disk cache) | `~450 ms` |
+| Steady-state **mean** per query | **`~186 ms`** |
+| Steady-state **p50** per query | **`~194 ms`** |
+| Steady-state **p95** per query | **`~224 ms`** |
 
-This adds ~154 ms on average—well within the EduPulse `< 2.0 s` end-to-end retrieval latency NFR.
+This adds ~190 ms on average—well within the EduPulse `< 2.0 s` end-to-end retrieval latency NFR.
 
 ---
 
@@ -134,14 +133,14 @@ Bound to `GroundingProperties` via `application.properties`:
 
 ### Threshold Justification (Eval Data)
 
-Evaluated by `GroundingThresholdEvalTest` using the pinned ONNX cross-encoder (`cross-encoder/ms-marco-MiniLM-L6-v2@233902d25c440f23af6f7d6e94d2946bac0bee0a`) across **15 in-scope compliance questions** (`src/main/resources/eval/golden-set.json`) and **10 out-of-scope questions** (`src/main/resources/eval/out-of-scope.json`):
+Evaluated by `GroundingThresholdEvalTest` using the pinned ONNX cross-encoder (`cross-encoder/ms-marco-MiniLM-L6-v2@233902d25c440f23af6f7d6e94d2946bac0bee0a`) across **24 in-scope compliance questions** (`src/main/resources/eval/golden-set.json`) and **10 out-of-scope questions** (`src/main/resources/eval/out-of-scope.json`):
 
 | Question Set | Count | Min Top-1 Score | Mean Top-1 Score | Max Top-1 Score | Outcome at `threshold = 0.50` |
 |---|---:|---:|---:|---:|---|
-| In-scope compliance (`golden-set.json`) | 15 | `0.9989` | `0.9996` | `1.0000` | **15/15 accepted** (100%) |
+| In-scope compliance (`golden-set.json`) | 24 | `0.9812` | `0.9988` | `1.0000` | **24/24 accepted** (100%) |
 | Out-of-scope (`out-of-scope.json`) | 10 | `0.0000` | `0.0000` | `0.0000` | **10/10 refused** with `"I don't know."` (100%) |
 
-Because cross-encoder sigmoid scores separate relevant vs. irrelevant passages by a `0.9989` margin (`0.0000` vs. `0.9989`), `threshold = 0.50` (corresponding to raw cross-encoder logit `0.0`) sits symmetrically in the middle of the margin—maximizing safety against both false refusals on borderline in-scope queries and false accepts on out-of-scope queries.
+Because cross-encoder sigmoid scores separate relevant vs. irrelevant passages by a `0.9812` margin (`0.0000` vs. `0.9812`), `threshold = 0.50` (corresponding to raw cross-encoder logit `0.0`) sits symmetrically in the middle of the margin—maximizing safety against both false refusals on borderline in-scope queries and false accepts on out-of-scope queries.
 
 ---
 
@@ -204,7 +203,7 @@ To refresh the committed baseline report after an intentional, peer-reviewed pip
 .\retrieval-post\scripts\run-eval.ps1 -WriteBaseline
 ```
 
-`EvaluationRegressionTest` also runs automatically as part of `mvn test`, enforcing the regression gate in every test run.
+`EvaluationRegressionTest` also runs automatically as part of `mvn test` and in CI via `.github/workflows/story4-eval-regression.yml` on every pull request targeting `main`, enforcing the pre-merge regression gate.
 
 ### REST Endpoints
 
