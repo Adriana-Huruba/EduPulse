@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 
 import com.edupulse.ingestdynamic.config.IngestProperties;
 import com.edupulse.ingestdynamic.support.StubServer;
+import com.edupulse.ingestdynamic.support.TestProperties;
 
 class HttpSourceFetcherTest {
 
@@ -23,7 +24,7 @@ class HttpSourceFetcherTest {
 	@BeforeEach
 	void setUp() throws IOException {
 		server = StubServer.start();
-		fetcher = new HttpSourceFetcher(new IngestProperties(List.of(), true, 100, 5, 800, 100,
+		fetcher = new HttpSourceFetcher(TestProperties.local(100, 5, 800, 100,
 				"https://api.github.com", "https://raw.githubusercontent.com", 25));
 	}
 

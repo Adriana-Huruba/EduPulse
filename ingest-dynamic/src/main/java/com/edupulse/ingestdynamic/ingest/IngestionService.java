@@ -19,6 +19,7 @@ import org.springframework.stereotype.Service;
 
 import com.edupulse.ingestdynamic.chunk.TextChunker;
 import com.edupulse.ingestdynamic.config.IngestProperties;
+import com.edupulse.ingestdynamic.extract.ContentSanitizer;
 import com.edupulse.ingestdynamic.extract.ExtractedContent;
 import com.edupulse.ingestdynamic.extract.HtmlExtractor;
 import com.edupulse.ingestdynamic.extract.PdfExtractor;
@@ -257,13 +258,16 @@ public class IngestionService {
 	}
 
 	private ExtractedContent extract(FetchedResource resource, SourceType requested) {
-		return switch (resolveType(resource, requested)) {
+		SourceType type = resolveType(resource, requested);
+		ExtractedContent extracted = switch (type) {
 			case PDF -> pdfExtractor.extract(resource.body());
 			case HTML -> htmlExtractor.extract(resource.body(), resource.contentType(), resource.url());
 			case TEXT -> textExtractor.extract(resource.body(), "");
 			default -> throw new IllegalStateException("Unsupported content type '" + resource.contentType()
 					+ "' at " + resource.url());
 		};
+		// Whatever the source says, invisible characters never reach the store; raw HTML in text files loses its active parts.
+		return ContentSanitizer.sanitize(extracted, type == SourceType.TEXT);
 	}
 
 	/** Decides the concrete type from the request, the Content-Type header, the URL and the bytes. */

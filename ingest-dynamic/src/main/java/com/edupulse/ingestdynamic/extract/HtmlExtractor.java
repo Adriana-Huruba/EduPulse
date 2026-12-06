@@ -29,7 +29,11 @@ public class HtmlExtractor {
 			"input", "select", "textarea", "button",
 			"nav", "footer", "aside",
 			"[role=navigation]", "[role=banner]", "[role=contentinfo]", "[role=complementary]", "[role=dialog]",
-			"[aria-hidden=true]", "[hidden]");
+			"[aria-hidden=true]", "[hidden]",
+			// Text hidden with inline CSS is invisible to a reader but not to the model: a common way to hide instructions.
+			"[style~=(?i)display\\s*:\\s*none]", "[style~=(?i)visibility\\s*:\\s*hidden]",
+			"[style~=(?i)font-size\\s*:\\s*0(?:px|pt|em|rem|%)?\\s*(?:;|$)]",
+			"[style~=(?i)opacity\\s*:\\s*0(?:\\.0+)?\\s*(?:;|$)]");
 
 	/**
 	 * Guesses based on class and id names (cookie banners and the like). Useful, but a

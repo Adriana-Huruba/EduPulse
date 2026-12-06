@@ -53,7 +53,7 @@ public class GitHubRepoResolver {
 
 		String treeUrl = trimSlash(properties.githubApiBase()) + "/repos/" + owner + "/" + repo
 				+ "/git/trees/HEAD?recursive=1";
-		FetchedResource tree = fetcher.fetch(treeUrl);
+		FetchedResource tree = fetcher.fetchJson(treeUrl);
 
 		List<RepoFile> files = new ArrayList<>();
 		try {

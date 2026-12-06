@@ -26,6 +26,7 @@ import com.edupulse.ingestdynamic.extract.PdfExtractor;
 import com.edupulse.ingestdynamic.extract.PlainTextExtractor;
 import com.edupulse.ingestdynamic.fetch.HttpSourceFetcher;
 import com.edupulse.ingestdynamic.support.StubServer;
+import com.edupulse.ingestdynamic.support.TestProperties;
 import com.edupulse.ingestdynamic.support.TestPdfs;
 
 /**
@@ -60,7 +61,7 @@ class IngestionServiceTest {
 	void setUp() throws IOException {
 		server = StubServer.start();
 		vectorStore = mock(VectorStore.class);
-		IngestProperties properties = new IngestProperties(List.of(), true, 1_000_000, 5, 300, 50,
+		IngestProperties properties = TestProperties.local(1_000_000, 5, 300, 50,
 				server.url("/api"), server.url("/raw"), 10);
 		HttpSourceFetcher fetcher = new HttpSourceFetcher(properties);
 		service = new IngestionService(fetcher, new GitHubRepoResolver(fetcher, properties), new HtmlExtractor(),
@@ -212,7 +213,8 @@ class IngestionServiceTest {
 				SourceResult.Status.FAILED, SourceResult.Status.OK, SourceResult.Status.FAILED,
 				SourceResult.Status.FAILED, SourceResult.Status.FAILED, SourceResult.Status.FAILED);
 		assertThat(result.results().get(0).error()).contains("404");
-		assertThat(result.results().get(4).error()).contains("Unsupported content type");
+		assertThat(result.results().get(4).error()).contains("Content type 'application/octet-stream'")
+				.contains("not allowed");
 		assertThat(result.results().get(5).error()).contains("No readable text");
 		// Only the good source reached the vector store.
 		verify(vectorStore, times(1)).add(anyList());
@@ -229,12 +231,13 @@ class IngestionServiceTest {
 
 	@Test
 	void explicitTypeOverridesContentTypeDetection() {
-		server.respond("/notes", 200, "application/octet-stream", "Plain notes about ingestion.");
+		server.respond("/notes", 200, "text/html", "<b>Bold</b> notes about ingestion.");
 
 		BatchResult result = service.ingestAll(List.of(new SourceRequest(server.url("/notes"), SourceType.TEXT)));
 
+		// Read as text although the server says html, so the markup is kept as written.
 		assertThat(result.ok()).isEqualTo(1);
-		assertThat(allStored()).extracting(Document::getText).containsExactly("Plain notes about ingestion.");
+		assertThat(allStored()).extracting(Document::getText).containsExactly("<b>Bold</b> notes about ingestion.");
 	}
 
 }

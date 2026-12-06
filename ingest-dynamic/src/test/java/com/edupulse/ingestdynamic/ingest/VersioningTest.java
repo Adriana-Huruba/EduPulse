@@ -18,6 +18,7 @@ import com.edupulse.ingestdynamic.fetch.HttpSourceFetcher;
 import com.edupulse.ingestdynamic.search.VersionedSearchService;
 import com.edupulse.ingestdynamic.support.InMemoryChunkStore;
 import com.edupulse.ingestdynamic.support.StubServer;
+import com.edupulse.ingestdynamic.support.TestProperties;
 
 /**
  * Story 2, Task 2: ingesting a changed document keeps the old chunks (flagged
@@ -45,7 +46,7 @@ class VersioningTest {
 	void setUp() throws IOException {
 		server = StubServer.start();
 		store = new InMemoryChunkStore();
-		IngestProperties properties = new IngestProperties(List.of(), true, 1_000_000, 5, 300, 50,
+		IngestProperties properties = TestProperties.local(1_000_000, 5, 300, 50,
 				server.url("/api"), server.url("/raw"), 10);
 		HttpSourceFetcher fetcher = new HttpSourceFetcher(properties);
 		service = new IngestionService(fetcher, new GitHubRepoResolver(fetcher, properties), new HtmlExtractor(),

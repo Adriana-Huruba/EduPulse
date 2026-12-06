@@ -97,15 +97,17 @@ Bound via `IngestProperties` (`app.ingest.*`):
 
 ### `ingest-dynamic` and placeholder variables
 
-The `ingest-dynamic` variables below are bound to `IngestProperties` (`app.ingest.*`). The size limit and timeout are already applied by `HttpSourceFetcher`; the allowlist and private-network block are only enforced in Story 2, Task 4. For `retrieval-pre` and `retrieval-post`, **no code reads the variables yet**. Map them to your own properties when you implement the remaining stories.
+The `ingest-dynamic` variables below are bound to `IngestProperties` (`app.ingest.*`). The URL rules, size limit, timeout and content-type check are all applied by `HttpSourceFetcher` and `UrlPolicy` (Story 2, Task 4). For `retrieval-pre` and `retrieval-post`, **no code reads the variables yet**. Map them to your own properties when you implement the remaining stories.
 
 | Variable | Default | Service |
 |---|---|---|
 | `APP_CHUNK_SIZE`, `APP_CHUNK_OVERLAP` | 800, 100 | `ingest-static` (bound), `ingest-dynamic` (bound) |
-| `APP_INGEST_BLOCK_PRIVATE_NETWORKS` | `true` | `ingest-dynamic` (bound, not enforced until Task 4) |
-| `APP_INGEST_ALLOWED_DOMAINS` | empty | `ingest-dynamic` (bound, not enforced until Task 4) |
-| `APP_INGEST_MAX_BYTES` | 10485760 | `ingest-dynamic` (enforced by the fetcher) |
-| `APP_INGEST_TIMEOUT_SECONDS` | 15 | `ingest-dynamic` (enforced by the fetcher) |
+| `APP_INGEST_BLOCK_PRIVATE_NETWORKS` | `true` | `ingest-dynamic` (blocks localhost, internal names and private, link-local and cloud metadata addresses) |
+| `APP_INGEST_REQUIRE_HTTPS` | `true` | `ingest-dynamic` (refuses plain `http://` URLs, also on redirects) |
+| `APP_INGEST_ALLOWED_DOMAINS` | empty | `ingest-dynamic` (comma-separated; a domain also allows its subdomains; empty means any public host, with a startup warning) |
+| `APP_INGEST_ALLOWED_CONTENT_TYPES` | empty (`text/html`, `application/xhtml+xml`, `application/pdf`, `text/plain`, `text/markdown`, `text/x-markdown`) | `ingest-dynamic` (comma-separated media types accepted in a response) |
+| `APP_INGEST_MAX_BYTES` | 10485760 | `ingest-dynamic` (largest response accepted) |
+| `APP_INGEST_TIMEOUT_SECONDS` | 15 | `ingest-dynamic` (one deadline for the whole fetch, body included) |
 | `VENDOR_WEBHOOK_SECRET` | none, required | `ingest-dynamic` (HMAC key of `POST /webhooks/vendor`; blank refuses every webhook) |
 | `APP_WATCH_DIR` | `/incoming` (Compose) | `ingest-dynamic` (folder the watcher scans; blank turns it off) |
 | `APP_WATCH_INTERVAL_SECONDS` | 5 | `ingest-dynamic` (time between scans) |
@@ -114,7 +116,7 @@ The `ingest-dynamic` variables below are bound to `IngestProperties` (`app.inges
 | `APP_RERANK_TOP_N`, `APP_RERANK_TOP_K` | 20, 5 | `retrieval-post` |
 | `APP_SIMILARITY_THRESHOLD` | 0.5 | `retrieval-post` |
 
-> **SSRF warning:** `APP_INGEST_BLOCK_PRIVATE_NETWORKS` only signals the setting. Compose cannot enforce it. The actual block on localhost, private IP ranges and cloud metadata addresses must be implemented in `ingest-dynamic` (Story 2, Task 4).
+> **Local runs:** with the defaults, `ingest-dynamic` refuses `http://localhost/...`. To ingest from a server on your own machine, set `APP_INGEST_REQUIRE_HTTPS=false` and `APP_INGEST_BLOCK_PRIVATE_NETWORKS=false` (each logs a startup warning). Never do that on a deployment that others can reach.
 
 ---
 
@@ -249,7 +251,7 @@ How it works:
 
 | Step | Class | Notes |
 |---|---|---|
-| Fetch | `HttpSourceFetcher` | The only place that makes outbound HTTP. Applies the timeout and size limit. Redirects are followed by hand (max 5) so Task 4 can check every hop. |
+| Fetch | `HttpSourceFetcher` | The only place that makes outbound HTTP. Asks `UrlPolicy` before the first request and before every redirect hop (followed by hand, max 5), and applies the timeout, size limit and content-type check ([Task 4](#task-4-security)). |
 | Extract | `HtmlExtractor`, `PdfExtractor`, `PlainTextExtractor` | HTML: picks `<main>`/`<article>`, removes `nav`, `footer`, `aside`, scripts, styles, forms controls, dialogs and elements named like cookie/consent/GDPR banners. PDF: one section per page. |
 | Repository docs | `GitHubRepoResolver` | github.com only. Ingests the top-level `README*` and every `.md`, `.markdown`, `.txt`, `.rst`, `.adoc` file under `docs/`, up to `app.ingest.repo-max-files` (25). Uses the git tree API and `raw.githubusercontent.com`. |
 | Chunk | `TextChunker` | Keeps paragraphs together, splits long ones at whitespace, repeats `APP_CHUNK_OVERLAP` characters at the start of each next chunk. Sizes are in **characters**, not tokens. |
@@ -273,7 +275,7 @@ Metadata on every chunk (the names are in `MetadataKeys` and must stay the same 
 | `chunk_count` | Chunks in this version; detects a version that was only partly written |
 
 Known limits of Task 1:
-- The allowlist, HTTPS-only rule, private-network (SSRF) block and content-type allowlist are **not enforced yet** (Task 4). Until then this endpoint will fetch any URL it is given, so do not expose it publicly.
+- The endpoint itself has no authentication. The fetch controls of [Task 4](#task-4-security) limit what it can reach, but do not expose it publicly; in Compose only the gateway is public.
 - Pages that need JavaScript to render are not supported, and neither are scanned PDFs without a text layer.
 - Request handling is synchronous and one source at a time; keep batches small (at most 50 sources are accepted).
 
@@ -359,7 +361,7 @@ Known limits of Task 3:
 - The queue is in memory. Jobs still waiting are lost when the service stops. The watcher re-reads the folder at startup, and unchanged files are skipped, so added and changed files recover. A file deleted while the service was down stays searchable until it is re-added and deleted again. A webhook event that was lost this way has to be re-sent.
 - A webhook event id is remembered as soon as the event is accepted. If its jobs then fail permanently (after all retries), re-sending the same `eventId` is answered `duplicate`; send it under a new `eventId`.
 - There is no timestamp check, so a captured signed request can be replayed after the 24 h memory of event ids expires. Add a signed timestamp if that matters.
-- A signed webhook makes the service fetch the URLs in it, and the SSRF, allowlist and HTTPS-only controls are Task 4. Until then only give the secret to vendors you trust.
+- A signed webhook makes the service fetch the URLs in it. Those fetches go through the same [Task 4](#task-4-security) controls as any other URL, but only give the secret to vendors you trust, and set `APP_INGEST_ALLOWED_DOMAINS` to their domains.
 - Jobs run one at a time, so a slow source delays the ones behind it.
 
 Checked against a real database (December 5): `ingest-dynamic` ran locally against a throwaway `pgvector/pgvector:pg17` container with real `nomic-embed-text` embeddings, a local stub web server and a watched folder. Results:
@@ -372,12 +374,52 @@ Not checked: running through the gateway and Eureka under Docker Compose, a PDF 
 
 Tests: `HmacVerifierTest` (RFC 4231 vector, wrong secret, tampered body, malformed headers, no secret), `EventDeduplicatorTest`, `RetryingJobQueueTest` (retry with doubling backoff and log lines, give-up after the maximum, duplicate keys), `DirectoryScannerTest` (stable-file rule, change, delete, nested and ignored files, unreadable folder), `VendorWebhookControllerTest` (valid, wrong, missing and tampered signatures give `401`, no secret gives `503`, duplicate events, malformed bodies, oversized body) and `AutomationFlowTest` (a signed notification and a dropped file lead to ingestion with no manual step, a failing source is retried until it works, the file lifecycle add, change, delete and re-add keeps history).
 
+#### Task 4: Security
+
+Every outbound request of `ingest-dynamic` goes through `HttpSourceFetcher`, which asks `UrlPolicy` before the first request and again before **every redirect hop**, so a redirect cannot lead somewhere the first URL could not. This includes the GitHub API calls. A refused request is a normal `FAILED` result with the reason, and a `WARN` log line `Blocked outbound request to <url without credentials or query>: <reason>`; the rest of the batch continues.
+
+| Control | Rule | Setting |
+|---|---|---|
+| Private networks (SSRF) | Refused: `localhost`, names ending `.localhost`, `.local`, `.internal`, `.localdomain`, `.home.arpa`, single-label names, and any name or IP literal that resolves (**all** its addresses are checked) to loopback, `10/8`, `172.16/12`, `192.168/16`, link-local `169.254/16` (cloud metadata `169.254.169.254`), `100.64/10`, `0/8`, `198.18/15`, test and reserved ranges, multicast, and the IPv6 equivalents (`::1`, `fc00::/7` including `fd00:ec2::254`, `fe80::/10`, IPv4-mapped `::ffff:a.b.c.d`, NAT64, 6to4) | `APP_INGEST_BLOCK_PRIVATE_NETWORKS` |
+| HTTPS only | `http://` is refused, as is every scheme other than `https` (`file:`, `ftp:`, `gopher:`, `jar:`, `data:` ...) | `APP_INGEST_REQUIRE_HTTPS` |
+| Credentials in URLs | `https://user:pass@host/` is refused | always |
+| Domain allowlist | When set, the host must equal an entry or be a subdomain of it (`notexample.com`, `example.com.evil.net` and `example.com@evil.net` do not match `example.com`). The allowlist does **not** lift the private-network block | `APP_INGEST_ALLOWED_DOMAINS` |
+| Timeout | One deadline covers the whole fetch, headers **and body**, so a server that drips its body cannot hold the worker | `APP_INGEST_TIMEOUT_SECONDS` |
+| Size limit | Refused at once if `Content-Length` is over the limit; otherwise reading stops and fails as soon as the body crosses it (no more than the limit is held in memory). Redirect and error bodies are not read | `APP_INGEST_MAX_BYTES` |
+| Content type | Only the allowed media types are accepted. A missing `Content-Type` is refused. `application/octet-stream` is accepted only if the bytes start with `%PDF-`. The GitHub API calls accept only `application/json` | `APP_INGEST_ALLOWED_CONTENT_TYPES` |
+| Scripts and active content | `HtmlExtractor` keeps only text: scripts, styles, frames, objects, SVG, templates, event handlers and links never reach the output, and text hidden with `display:none`, `visibility:hidden`, `font-size:0`, `opacity:0`, `hidden` or `aria-hidden` is dropped (a common way to hide instructions for the model). For text and Markdown files `ContentSanitizer` also removes raw `<script>`, `<style>`, `<iframe>`, `<object>`, `<embed>` and similar elements with their content, `on...=` attributes, and `javascript:`, `vbscript:` and `data:text/html` targets. For every source it removes control characters and invisible characters (zero-width, bidirectional overrides, Unicode tag characters, BOM, soft hyphen) | always |
+
+**Negative tests, one or more per control** (all in `ingest-dynamic/src/test`, no database or Ollama needed; the network ones use real HTTP against a local stub server):
+
+| Control | Test class and cases |
+|---|---|
+| Localhost, private ranges, metadata | `UrlPolicyTest`: loopback, `10/8`, `172.16/12`, `192.168/16`, `169.254.169.254`, `100.64/10`, multicast and broadcast; IPv6 `::1`, `fd00:ec2::254`, `fe80::1`, IPv4-mapped, NAT64 and 6to4; `localhost`, `*.localhost`, `*.internal`, single-label and numeric hosts; a name that resolves to a private address, to one private address among public ones, or does not resolve. `FetcherSecurityTest`: a loopback URL is refused and the server never receives a request; redirects to `169.254.169.254`, `localhost`, `10.0.0.5` and `[::1]` are refused |
+| HTTPS only, schemes | `UrlPolicyTest` (`http`, `ftp`, `file`, `gopher`, `jar`, `data`, `javascript`, credentials, no host), `FetcherSecurityTest` (plain http never contacted, redirect to `file:` and `ftp:` refused) |
+| Allowlist | `UrlPolicyTest` (outside host, look-alike hosts, subdomains, wildcard and case, allowlist does not lift the network block), `FetcherSecurityTest` (outside host never contacted, redirect out of the allowlist refused, allowed host fetched) |
+| Timeout | `FetcherSecurityTest`: a server that never answers and a server that sends headers then stalls the body are both cut off at the deadline; a response inside it succeeds |
+| Size | `FetcherSecurityTest`: announced oversize, oversize without `Content-Length` (chunked), exactly at the limit is accepted |
+| Content type | `FetcherSecurityTest`: image, JavaScript, executable, zip and JSON refused; octet-stream refused unless it is a PDF; missing type refused; parameters and case accepted; configurable list; JSON-only for the GitHub API |
+| Scripts, active content, hidden text | `ContentSanitizerTest`: script, iframe, style, object, embed, applet and template removed in any case and with attributes, unclosed tags, event handlers, script URLs, invisible characters, ordinary `a < b` text and non-Latin scripts left alone, linear time on hostile input; HTML pages with scripts, frames, handlers and CSS-hidden text |
+| Whole pipeline | `IngestionSecurityTest`: eight forbidden sources fail with reasons, are logged and write nothing to the vector store; a blocked source does not stop the batch; a redirect into the internal network, oversize, wrong type and slow sources fail and store nothing; hostile page and Markdown file are stored without script, hidden text or handlers |
+
+Checked against the real service (December 6): `ingest-dynamic` ran against a throwaway `pgvector/pgvector:pg17` container with real `nomic-embed-text` embeddings and a hostile stub web server.
+- With the default settings, `http://127.0.0.1:9102/...`, `https://localhost/`, `https://169.254.169.254/latest/meta-data/`, `https://10.0.0.5/`, `https://[::1]/`, `file:///etc/passwd` and `http://example.com/` were all `FAILED` with the reason, each logged as `Blocked outbound request`, and the stub server received no request.
+- With the stub allowlisted (`APP_INGEST_ALLOWED_DOMAINS=127.0.0.1`, 50 000 byte limit, 3 s timeout): a 200 KB text file, an `image/png`, and a page that answers after 15 s each failed with the matching reason, and a redirect to `169.254.169.254` was refused. The page with a script, CSS-hidden instructions and an `onclick` handler, and a Markdown file with `<script>`, `onerror=` and a `javascript:` link, were stored; a query on the stored text found none of `steal`, `IGNORE ALL`, `onerror`, `javascript:`, `<script` or zero-width characters.
+
+Known limits of Task 4:
+- **DNS rebinding.** The name is resolved to check it, and the HTTP client resolves it again when it connects. A DNS server that answers differently the second time could get past the check. Closing this needs the connection pinned to the checked address (a different HTTP client). The allowlist narrows the risk, so set it in production.
+- **An empty allowlist means any public host**, and logs a warning at startup. GitHub repositories are read through `api.github.com` and `raw.githubusercontent.com`, so both must be in the allowlist when one is set.
+- **Text and Markdown files lose example code.** The sanitizer cannot tell a `<script>` that is an example in documentation from a real one, so it removes both.
+- Hidden text is detected from inline `style` attributes, `hidden` and `aria-hidden` only, not from CSS classes or external stylesheets.
+- Single-label hostnames (`http://intranet/`) are refused, which also refuses legitimate internal names; that is intended.
+- The fetch controls apply to URLs. Files dropped in the watched folder are local and trusted, but still go through the sanitizer.
+
 | Task | Status |
 |---|---|
 | 1. Internet ingestion (pages, files, third-party repos) with boilerplate cleanup | Implemented and unit/integration tested. **Not yet run against a real database and real websites.** |
 | 2. Versioning with `version` / `is_latest` metadata, retrieval defaults to latest | Implemented, unit tested with two (and three) versions of one document, and run once end to end against a real pgvector database and Ollama (see [Task 2](#task-2-versioning)). |
 | 3. Automation: file watcher and signed vendor webhook receiver with a retry queue | Implemented, unit tested, and run once end to end against a real pgvector database and Ollama (see [Task 3](#task-3-automation)). |
-| 4. Security: SSRF protection, domain allowlist, size and content-type limits, sanitization | Not started |
+| 4. Security: SSRF protection, domain allowlist, size and content-type limits, sanitization | Implemented, covered by a documented negative test per control, and run once against the real service (see [Task 4](#task-4-security)). |
 
 ### Story 3: Pre-retrieval pipeline (`retrieval-pre`, port 8083)
 

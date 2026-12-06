@@ -33,6 +33,7 @@ import com.edupulse.ingestdynamic.search.VersionedSearchService;
 import com.edupulse.ingestdynamic.support.InMemoryChunkStore;
 import com.edupulse.ingestdynamic.support.LogCapture;
 import com.edupulse.ingestdynamic.support.StubServer;
+import com.edupulse.ingestdynamic.support.TestProperties;
 import com.edupulse.ingestdynamic.web.VendorWebhookController;
 
 import ch.qos.logback.classic.Level;
@@ -69,7 +70,7 @@ class AutomationFlowTest {
 	void setUp() throws IOException {
 		server = StubServer.start();
 		store = new InMemoryChunkStore();
-		IngestProperties ingest = new IngestProperties(List.of(), true, 1_000_000, 5, 300, 50, server.url("/api"),
+		IngestProperties ingest = TestProperties.local(1_000_000, 5, 300, 50, server.url("/api"),
 				server.url("/raw"), 10);
 		HttpSourceFetcher fetcher = new HttpSourceFetcher(ingest);
 		IngestionService ingestion = new IngestionService(fetcher, new GitHubRepoResolver(fetcher, ingest),
@@ -188,7 +189,7 @@ class AutomationFlowTest {
 	void aBlankWatchDirectoryTurnsTheWatcherOff() throws Exception {
 		AutomationProperties off = new AutomationProperties("", Duration.ofSeconds(5), SECRET, Duration.ofHours(1), 1,
 				Duration.ofMillis(10), Duration.ofMillis(10));
-		IncomingFolderWatcher disabled = new IncomingFolderWatcher(off, new IngestProperties(List.of(), true, 1_000_000, 5, 300, 50,
+		IncomingFolderWatcher disabled = new IncomingFolderWatcher(off, TestProperties.local(1_000_000, 5, 300, 50,
 				server.url("/api"), server.url("/raw"), 10), queue, null);
 		Files.writeString(watched.resolve("policy.txt"), V1);
 
