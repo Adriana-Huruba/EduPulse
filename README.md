@@ -4,7 +4,7 @@ A RAG (retrieval-augmented generation) system split into Spring Boot microservic
 
 **Epic 1: RAG, deadline December 7.** Each story has its own microservice.
 
-> **Current state:** Story 1, Task 1 (PDF ingestion in `ingest-static`) and Story 2, Tasks 1 and 2 (internet ingestion and versioning in `ingest-dynamic`) are implemented with automated tests. All other story tasks are still at baseline. See [Story status](#story-status).
+> **Current state:** Story 1, Tasks 1 and 2 (PDF ingestion and atomic update process in `ingest-static`), Story 2, Tasks 1–3 (internet ingestion, versioning, and automation in `ingest-dynamic`), and Story 3, Tasks 1 and 2 (`retrieval-pre`) are implemented with automated tests. See [Story status](#story-status).
 
 ---
 
@@ -202,20 +202,28 @@ Legend: **Done** / **Skeleton** (the module exists and runs but has no feature c
 
 ### Story 1: Static ingestion resources (`ingest-static`, port 8081)
 
-**Present now:** PDF ingestion pipeline (`PdfTextExtractor` with two-column layout detection and table preservation, `TextCleaner` for ligatures/hyphenation/running headers & footers, `StructureAwareChunker` with configurable size/overlap and section tracking, `PdfIngestionService` with stable `doc_id`, SHA-256 checksum idempotency, full metadata schema, and REST endpoints under `/api/v1/ingest/*`). Cybersecurity sample PDFs (ISO 27001 policy, audit controls tables, and two-column Zero-Trust paper) are in `resources/`.
+**Present now:** PDF ingestion and atomic update pipeline (`PdfTextExtractor` with two-column layout detection and table preservation, `TextCleaner` for ligatures/hyphenation/running headers & footers, `StructureAwareChunker` with configurable size/overlap and section tracking, `PdfIngestionService` with stable `doc_id`, SHA-256 checksum idempotency, transactional atomic chunk replacement with PostgreSQL advisory locking and rollback on mid-update failure, full metadata schema, and REST endpoints under `/api/v1/ingest/*`). Cybersecurity sample PDFs (ISO 27001 policy, audit controls tables, and two-column Zero-Trust paper) are in `resources/`.
 
 **Endpoints (via gateway `http://localhost:8080/ingest-static`):**
-- `POST /api/v1/ingest/directory` — ingests all PDFs in `app.ingest.pdf-dir`
-- `POST /api/v1/ingest/file?path=<relative-path>` — ingests a single PDF from `app.ingest.pdf-dir`
-- `POST /api/v1/ingest/upload` (`multipart/form-data`, part `file`) — ingests an uploaded PDF
+- `POST /api/v1/ingest/directory` — ingests/updates all PDFs in `app.ingest.pdf-dir` (skips unchanged files, atomically replaces changed ones, isolates failing files)
+- `POST /api/v1/ingest/file?path=<relative-path>` — ingests or updates a single PDF from `app.ingest.pdf-dir`
+- `POST /api/v1/ingest/upload` (`multipart/form-data`, part `file`) — ingests or updates an uploaded PDF
+- `GET /api/v1/ingest/documents/{docId}/status` — returns current version, checksum, stored/expected chunk counts, and completeness for a `doc_id`
 - `GET /api/v1/ingest/documents/{docId}/chunks` — lists stored chunks for a `doc_id`
 - `GET /api/v1/ingest/chunks/sample?size=20` — returns a random sample of chunks for manual quality inspection
 - `GET /api/v1/ingest/config` — returns active chunking and embedding configuration
 
+**Atomic update process (Task 2):**
+- **Checksum comparison & idempotency:** Computes SHA-256 of the PDF bytes before parsing or embedding. If the stored latest version has the same checksum and is complete, the file is skipped (`SKIPPED_UNCHANGED`) with zero embedding calls and zero DB writes.
+- **Atomic replacement:** When the checksum changes, PDF extraction and chunking run outside the database transaction (so corrupt/blank files fail fast without touching existing data). Inserting the new version's chunks (`vectorStore.add`) and deleting the previous version's chunks (`ChunkRepository.deleteOtherVersions`) execute inside a single Spring `TransactionOperations` transaction guarded by a PostgreSQL transaction-scoped advisory lock (`pg_advisory_xact_lock`). Under PostgreSQL MVCC, concurrent queries see either the complete old version or the complete new version—never a mix and never an empty result.
+- **Failure safety:** Any error mid-update (embedding failure, partial batch insert failure, or delete failure) rolls back the entire transaction, leaving the previous version intact.
+- **Incomplete-version repair:** If a previous version has fewer stored chunks than its recorded `chunk_count`, re-ingesting the same checksum repairs it atomically under the same version number without creating duplicates.
+- **Automated tests:** `AtomicUpdateProcessTest` (8 tests covering unchanged skip/idempotency, grow/shrink chunk-count verification, mid-transaction concurrent-reader snapshot isolation, mid-write rollback, delete-failure rollback, corrupt/blank update failure, incomplete-version repair, and mixed directory batch update), plus `PdfIngestionServiceTest` and `PdfIngestionControllerTest` (29 tests total).
+
 | Task | Status |
 |---|---|
 | 1. PDF ingestion: parse, structure-aware chunking with overlap, embed, store with metadata schema and stable `doc_id` | **Done** |
-| 2. Update process: checksum comparison, idempotent re-ingest, atomic replacement of old chunks | Not started |
+| 2. Update process: checksum comparison, idempotent re-ingest, atomic replacement of old chunks | **Done** |
 | 3. Delete process: remove all chunks by `doc_id`, with a check for orphaned vectors | Not started |
 | 4. Ingestion manifest and re-index support | Not started |
 

@@ -17,6 +17,7 @@ import com.edupulse.ingeststatic.config.IngestProperties;
 import com.edupulse.ingeststatic.exception.InvalidDocumentException;
 import com.edupulse.ingeststatic.ingest.BatchIngestionResult;
 import com.edupulse.ingeststatic.ingest.ChunkView;
+import com.edupulse.ingeststatic.ingest.DocumentStatusView;
 import com.edupulse.ingeststatic.ingest.IngestionResult;
 import com.edupulse.ingeststatic.ingest.PdfIngestionService;
 
@@ -66,6 +67,12 @@ public class PdfIngestionController {
     @GetMapping("/documents/{docId}/chunks")
     public List<ChunkView> listChunks(@PathVariable String docId) {
         return ingestionService.listChunks(docId);
+    }
+
+    /** Returns the current version, checksum, and chunk counts for a stored {@code doc_id}. */
+    @GetMapping("/documents/{docId}/status")
+    public DocumentStatusView documentStatus(@PathVariable String docId) {
+        return ingestionService.getDocumentStatus(docId);
     }
 
     /** Returns a random sample of stored chunks (default 20) for manual quality verification. */

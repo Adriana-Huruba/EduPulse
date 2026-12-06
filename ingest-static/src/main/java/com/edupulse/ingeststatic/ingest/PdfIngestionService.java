@@ -20,8 +20,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionOperations;
 
 import com.edupulse.ingeststatic.chunking.StructureAwareChunker;
 import com.edupulse.ingeststatic.chunking.TextChunk;
@@ -37,17 +39,19 @@ import com.edupulse.ingeststatic.pdf.PdfTextExtractor;
 import com.edupulse.ingeststatic.pdf.TextCleaner;
 
 /**
- * PDF ingestion pipeline (Story 1, Task 1): parse, clean, structure-aware chunking with overlap,
- * embed and store every chunk with the metadata schema and a stable {@code doc_id}.
+ * PDF ingestion and atomic update pipeline (Story 1, Tasks 1 &amp; 2): parse, clean,
+ * structure-aware chunking with overlap, embed and store every chunk with the metadata schema
+ * and a stable {@code doc_id}.
  *
- * <p>Idempotency: the {@code doc_id} comes from the source path and chunk ids from
- * {@code doc_id + version + chunk_index}. When the stored version has the same checksum and is
- * complete, the file is skipped without calling the embedding model. When a previous run stopped
- * half way, the same version is written again and the upsert on chunk id fills the gaps, so a
- * re-run never creates duplicates.
+ * <p>Idempotency and checksum comparison: the {@code doc_id} comes from the source path and chunk
+ * ids from {@code doc_id + version + chunk_index}. When the stored version has the same SHA-256
+ * checksum and is complete, the file is skipped without re-parsing, re-embedding, or writing.
  *
- * <p>When the content changed, the new version is written first and the old version is deleted
- * afterwards. Making that replacement atomic and failure-safe is Story 1, Task 2.
+ * <p>Atomic replacement: when content changes (different checksum), the new chunks are inserted
+ * and the previous version's chunks are deleted inside a single database transaction protected by
+ * a per-document lock. Concurrent queries see either the complete old version or the complete new
+ * version (never a mix and never empty), and any failure mid-update rolls back the transaction so
+ * the previous version remains intact.
  */
 @Service
 public class PdfIngestionService {
@@ -62,15 +66,24 @@ public class PdfIngestionService {
     private final VectorStore vectorStore;
     private final ChunkRepository repository;
     private final IngestProperties properties;
+    private final TransactionOperations transactionOperations;
     private final ConcurrentHashMap<String, Object> documentLocks = new ConcurrentHashMap<>();
 
+    @Autowired
     public PdfIngestionService(PdfTextExtractor extractor, StructureAwareChunker chunker, VectorStore vectorStore,
-                               ChunkRepository repository, IngestProperties properties) {
+                               ChunkRepository repository, IngestProperties properties,
+                               TransactionOperations transactionOperations) {
         this.extractor = extractor;
         this.chunker = chunker;
         this.vectorStore = vectorStore;
         this.repository = repository;
         this.properties = properties;
+        this.transactionOperations = transactionOperations;
+    }
+
+    PdfIngestionService(PdfTextExtractor extractor, StructureAwareChunker chunker, VectorStore vectorStore,
+                        ChunkRepository repository, IngestProperties properties) {
+        this(extractor, chunker, vectorStore, repository, properties, TransactionOperations.withoutTransaction());
     }
 
     /**
@@ -194,6 +207,12 @@ public class PdfIngestionService {
         }
     }
 
+    public DocumentStatusView getDocumentStatus(String docId) {
+        StoredVersion stored = findLatestVersion(docId)
+                .orElseThrow(() -> new SourceNotFoundException("Document not found: " + docId));
+        return DocumentStatusView.of(docId, stored);
+    }
+
     private IngestionResult doIngest(String source, String docId, byte[] content, long start) {
         String checksum = DocumentIdentity.sha256(content);
         Optional<StoredVersion> stored = findLatestVersion(docId);
@@ -202,19 +221,11 @@ public class PdfIngestionService {
             StoredVersion s = stored.get();
             log.info("Skipped '{}' (doc_id={}): unchanged, version {} with {} chunks already stored",
                     source, docId, s.version(), s.storedChunks());
-            return new IngestionResult(docId, source, IngestionStatus.SKIPPED_UNCHANGED, s.version(), checksum,
-                    0, s.storedChunks(), elapsedMs(start),
-                    "Unchanged since version " + s.version() + ", nothing re-embedded");
+            return skippedResult(docId, source, s.version(), checksum, s.storedChunks(), start);
         }
 
-        // Same content but incomplete (a previous run failed half way): rewrite the same version,
-        // the deterministic chunk ids make the upsert fill the gaps instead of duplicating.
-        int version = stored.map(s -> s.checksum().equals(checksum) ? s.version() : s.version() + 1).orElse(1);
-        if (stored.isPresent() && !stored.get().isComplete() && stored.get().checksum().equals(checksum)) {
-            log.warn("'{}' (doc_id={}) version {} is incomplete ({} of {} chunks), writing it again",
-                    source, docId, version, stored.get().storedChunks(), stored.get().expectedChunks());
-        }
-
+        // Parse, clean, and chunk outside the database transaction so corrupt or blank PDFs
+        // fail fast without touching or locking the previously stored version.
         List<PageText> pages = TextCleaner.cleanPages(extractor.extract(content, source));
         List<TextChunk> chunks = chunker.chunk(pages);
         if (chunks.isEmpty()) {
@@ -222,33 +233,86 @@ public class PdfIngestionService {
                     + "(scanned pages need OCR, which is not supported)");
         }
 
-        List<Document> documents = toDocuments(docId, version, source, checksum, chunks);
+        AtomicUpdateOutcome outcome;
         try {
-            vectorStore.add(documents);
+            outcome = transactionOperations.execute(txStatus -> {
+                repository.lockDocument(docId);
+
+                // Re-check inside the transaction under the advisory lock to keep updates
+                // idempotent even under concurrent requests across service instances.
+                Optional<StoredVersion> current = repository.findLatestVersion(docId);
+                if (current.isPresent() && current.get().checksum().equals(checksum) && current.get().isComplete()) {
+                    StoredVersion s = current.get();
+                    return AtomicUpdateOutcome.skipped(s.version(), s.storedChunks());
+                }
+
+                boolean repairing = current.isPresent()
+                        && current.get().checksum().equals(checksum)
+                        && !current.get().isComplete();
+                int targetVersion = current.map(s -> repairing ? s.version() : s.version() + 1).orElse(1);
+                if (repairing) {
+                    log.warn("'{}' (doc_id={}) version {} is incomplete ({} of {} chunks), repairing atomically",
+                            source, docId, targetVersion, current.get().storedChunks(), current.get().expectedChunks());
+                }
+
+                List<Document> documents = toDocuments(docId, targetVersion, source, checksum, chunks);
+                vectorStore.add(documents);
+
+                int removed = 0;
+                if (current.isPresent()) {
+                    removed += repository.deleteOtherVersions(docId, targetVersion);
+                    if (repairing) {
+                        removed += repository.deleteExcessChunks(docId, targetVersion, documents.size());
+                    }
+                }
+
+                return AtomicUpdateOutcome.written(targetVersion, documents.size(), removed);
+            });
         } catch (RuntimeException e) {
+            log.error("Atomic {} of '{}' (doc_id={}) failed and was rolled back; previous version remains intact: {}",
+                    stored.isPresent() ? "update" : "ingestion", source, docId, rootCauseMessage(e));
             throw new StorageException("Embedding or storing the chunks of '" + source + "' failed: "
                     + rootCauseMessage(e), e);
         }
 
-        int removed = 0;
-        if (stored.isPresent()) {
-            try {
-                removed = repository.deleteOtherVersions(docId, version);
-            } catch (DataAccessException e) {
-                throw new StorageException("New version of '" + source + "' stored, but removing the old "
-                        + "version failed: " + rootCauseMessage(e), e);
-            }
+        if (outcome == null) {
+            throw new StorageException("Transaction completed without an outcome for '" + source + "'", null);
+        }
+        if (outcome.skipped()) {
+            log.info("Skipped '{}' (doc_id={}): unchanged after acquiring lock, version {} with {} chunks",
+                    source, docId, outcome.version(), outcome.storedChunks());
+            return skippedResult(docId, source, outcome.version(), checksum, outcome.storedChunks(), start);
         }
 
-        IngestionStatus status = version == 1 ? IngestionStatus.INGESTED : IngestionStatus.UPDATED;
+        IngestionStatus status = outcome.version() == 1 ? IngestionStatus.INGESTED : IngestionStatus.UPDATED;
         long duration = elapsedMs(start);
         log.info("{} '{}' (doc_id={}, version={}): {} page(s), {} chunk(s), {} old chunk(s) removed, "
                         + "model={}, {} ms", status == IngestionStatus.INGESTED ? "Ingested" : "Updated",
-                source, docId, version, pages.size(), chunks.size(), removed, properties.embeddingModel(), duration);
-        return new IngestionResult(docId, source, status, version, checksum, pages.size(), chunks.size(), duration,
+                source, docId, outcome.version(), pages.size(), outcome.storedChunks(), outcome.removedChunks(),
+                properties.embeddingModel(), duration);
+        return new IngestionResult(docId, source, status, outcome.version(), checksum, pages.size(),
+                outcome.storedChunks(), duration,
                 status == IngestionStatus.INGESTED
-                        ? "Ingested " + chunks.size() + " chunks"
-                        : "Updated to version " + version + " with " + chunks.size() + " chunks");
+                        ? "Ingested " + outcome.storedChunks() + " chunks"
+                        : "Updated to version " + outcome.version() + " with " + outcome.storedChunks() + " chunks");
+    }
+
+    private static IngestionResult skippedResult(String docId, String source, int version, String checksum,
+                                                 int storedChunks, long start) {
+        return new IngestionResult(docId, source, IngestionStatus.SKIPPED_UNCHANGED, version, checksum,
+                0, storedChunks, elapsedMs(start),
+                "Unchanged since version " + version + ", nothing re-embedded");
+    }
+
+    private record AtomicUpdateOutcome(boolean skipped, int version, int storedChunks, int removedChunks) {
+
+        static AtomicUpdateOutcome skipped(int version, int storedChunks) {
+            return new AtomicUpdateOutcome(true, version, storedChunks, 0);
+        }
+
+        static AtomicUpdateOutcome written(int version, int storedChunks, int removedChunks) {
+            return new AtomicUpdateOutcome(false, version, storedChunks, removedChunks);
+        }
     }
 
     List<Document> toDocuments(String docId, int version, String source, String checksum, List<TextChunk> chunks) {
