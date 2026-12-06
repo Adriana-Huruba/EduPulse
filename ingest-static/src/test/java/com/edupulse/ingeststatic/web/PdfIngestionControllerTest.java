@@ -24,6 +24,7 @@ import com.edupulse.ingeststatic.exception.DocumentParsingException;
 import com.edupulse.ingeststatic.exception.InvalidDocumentException;
 import com.edupulse.ingeststatic.exception.SourceNotFoundException;
 import com.edupulse.ingeststatic.exception.StorageException;
+import com.edupulse.ingeststatic.ingest.DocumentStatusView;
 import com.edupulse.ingeststatic.ingest.IngestionResult;
 import com.edupulse.ingeststatic.ingest.IngestionStatus;
 import com.edupulse.ingeststatic.ingest.PdfIngestionService;
@@ -94,5 +95,23 @@ class PdfIngestionControllerTest {
         mockMvc.perform(get("/api/v1/ingest/chunks/sample"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$").isArray());
+    }
+
+    @Test
+    void returnsDocumentStatusAnd404WhenMissing() throws Exception {
+        when(ingestionService.getDocumentStatus("doc-1"))
+                .thenReturn(new DocumentStatusView("doc-1", 2, "sha256-v2", 5, 5, true));
+        when(ingestionService.getDocumentStatus("missing"))
+                .thenThrow(new SourceNotFoundException("Document not found: missing"));
+
+        mockMvc.perform(get("/api/v1/ingest/documents/doc-1/status"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.docId").value("doc-1"))
+                .andExpect(jsonPath("$.version").value(2))
+                .andExpect(jsonPath("$.storedChunks").value(5))
+                .andExpect(jsonPath("$.complete").value(true));
+
+        mockMvc.perform(get("/api/v1/ingest/documents/missing/status"))
+                .andExpect(status().isNotFound());
     }
 }

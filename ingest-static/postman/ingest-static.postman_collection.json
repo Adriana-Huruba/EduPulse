@@ -1,0 +1,420 @@
+{
+  "info": {
+    "name": "EduPulse Ingest Static (Story 1 - Tasks 1 & 2)",
+    "description": "Postman collection for testing static PDF ingestion, checksum comparison, idempotent re-ingest, atomic updates, and chunk/status inspection.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080/ingest-static",
+      "description": "Via API Gateway (Docker Compose). Use http://localhost:8081 when running ingest-static directly without the gateway."
+    },
+    {
+      "key": "docId",
+      "value": "",
+      "description": "Automatically populated after running an ingest or upload request."
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Health Check",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/actuator/health",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "actuator",
+            "health"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Service is UP\", () => pm.expect(pm.response.json().status).to.eql(\"UP\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Get Active Config",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/ingest/config",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "ingest",
+            "config"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const json = pm.response.json();",
+              "pm.test(\"Config has chunkSize, chunkOverlap, embeddingModel\", () => {",
+              "  pm.expect(json).to.have.property(\"chunkSize\");",
+              "  pm.expect(json).to.have.property(\"chunkOverlap\");",
+              "  pm.expect(json).to.have.property(\"embeddingModel\");",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Ingest Directory (All PDFs in resources/)",
+      "request": {
+        "method": "POST",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/ingest/directory",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "ingest",
+            "directory"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const json = pm.response.json();",
+              "pm.test(\"No failures in directory batch\", () => pm.expect(json.failed).to.eql(0));",
+              "if (json.results && json.results.length > 0 && json.results[0].docId) {",
+              "  pm.collectionVariables.set(\"docId\", json.results[0].docId);",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Ingest Single File (cybersecurity-policy-iso27001.pdf)",
+      "request": {
+        "method": "POST",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/ingest/file?path=cybersecurity-policy-iso27001.pdf",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "ingest",
+            "file"
+          ],
+          "query": [
+            {
+              "key": "path",
+              "value": "cybersecurity-policy-iso27001.pdf"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const json = pm.response.json();",
+              "pm.test(\"Returns docId and checksum\", () => {",
+              "  pm.expect(json.docId).to.be.a(\"string\").and.not.empty;",
+              "  pm.expect(json.checksum).to.be.a(\"string\").and.not.empty;",
+              "});",
+              "pm.collectionVariables.set(\"docId\", json.docId);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Re-ingest Same File (Idempotent - Expect SKIPPED_UNCHANGED)",
+      "request": {
+        "method": "POST",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/ingest/file?path=cybersecurity-policy-iso27001.pdf",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "ingest",
+            "file"
+          ],
+          "query": [
+            {
+              "key": "path",
+              "value": "cybersecurity-policy-iso27001.pdf"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const json = pm.response.json();",
+              "pm.test(\"Unchanged file is skipped\", () => {",
+              "  pm.expect(json.status).to.eql(\"SKIPPED_UNCHANGED\");",
+              "  pm.expect(json.pages).to.eql(0);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Upload PDF (Multipart - Ingest or Update)",
+      "request": {
+        "method": "POST",
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "file",
+              "type": "file",
+              "src": "",
+              "description": "Select a .pdf file in Postman (Body -> form-data -> file). Upload a modified PDF with the same filename to test Task 2 atomic update."
+            }
+          ]
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/ingest/upload",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "ingest",
+            "upload"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const json = pm.response.json();",
+              "pm.test(\"Valid status (INGESTED / UPDATED / SKIPPED_UNCHANGED)\", () => {",
+              "  pm.expect([\"INGESTED\", \"UPDATED\", \"SKIPPED_UNCHANGED\"]).to.include(json.status);",
+              "});",
+              "pm.collectionVariables.set(\"docId\", json.docId);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "7. Get Document Status (Version, Checksum, Chunks)",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/ingest/documents/{{docId}}/status",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "ingest",
+            "documents",
+            "{{docId}}",
+            "status"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const json = pm.response.json();",
+              "pm.test(\"Document is complete and chunk counts match\", () => {",
+              "  pm.expect(json.complete).to.eql(true);",
+              "  pm.expect(json.storedChunks).to.eql(json.expectedChunks);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "8. List Document Chunks",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/ingest/documents/{{docId}}/chunks",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "ingest",
+            "documents",
+            "{{docId}}",
+            "chunks"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const chunks = pm.response.json();",
+              "pm.test(\"Chunks belong to a single version (no mix of old and new)\", () => {",
+              "  pm.expect(chunks.length).to.be.above(0);",
+              "  const versions = new Set(chunks.map(c => c.version));",
+              "  pm.expect(versions.size).to.eql(1);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "9. Random Sample Chunks (20)",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/ingest/chunks/sample?size=20",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "ingest",
+            "chunks",
+            "sample"
+          ],
+          "query": [
+            {
+              "key": "size",
+              "value": "20"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Returns array of chunks\", () => pm.expect(pm.response.json()).to.be.an(\"array\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "10. Negative - Missing Document Status (404)",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/ingest/documents/non-existent-doc-id/status",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "ingest",
+            "documents",
+            "non-existent-doc-id",
+            "status"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 404\", () => pm.response.to.have.status(404));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "11. Negative - Missing File (404)",
+      "request": {
+        "method": "POST",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/ingest/file?path=does-not-exist.pdf",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "ingest",
+            "file"
+          ],
+          "query": [
+            {
+              "key": "path",
+              "value": "does-not-exist.pdf"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 404\", () => pm.response.to.have.status(404));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

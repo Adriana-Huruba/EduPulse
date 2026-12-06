@@ -71,10 +71,36 @@ public class ChunkRepository {
         return rows.stream().findFirst();
     }
 
-    /** Removes every chunk of the document whose version differs from {@code keepVersion}. */
+    /**
+     * Acquires a PostgreSQL transaction-scoped advisory lock for {@code docId}.
+     *
+     * <p>Must be called inside an active database transaction. Serializes concurrent updates to the
+     * same document even across multiple service instances, and is automatically released when the
+     * transaction commits or rolls back.
+     */
+    public void lockDocument(String docId) {
+        jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtext(?))", Object.class, docId);
+    }
+
+    /**
+     * Removes every chunk of the document whose version differs from {@code keepVersion}
+     * (including any corrupted rows missing a version field).
+     */
     public int deleteOtherVersions(String docId, int keepVersion) {
         return jdbc.update("DELETE FROM " + table
-                + " WHERE metadata->>'doc_id' = ? AND (metadata->>'version')::int <> ?", docId, keepVersion);
+                + " WHERE metadata->>'doc_id' = ? AND (metadata->>'version')::int IS DISTINCT FROM ?",
+                docId, keepVersion);
+    }
+
+    /**
+     * Removes any chunks of {@code version} with {@code chunk_index >= expectedChunks}.
+     * Used when repairing an incomplete version whose chunk count changed.
+     */
+    public int deleteExcessChunks(String docId, int version, int expectedChunks) {
+        return jdbc.update("DELETE FROM " + table
+                + " WHERE metadata->>'doc_id' = ? AND (metadata->>'version')::int = ? "
+                + "AND (metadata->>'chunk_index')::int >= ?",
+                docId, version, expectedChunks);
     }
 
     public long countByDocId(String docId) {
