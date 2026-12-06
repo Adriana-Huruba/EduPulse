@@ -6,6 +6,7 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
@@ -34,18 +35,35 @@ class ChunkSearchRepositoryPostgresTest {
             var repository = new ChunkSearchRepository(jdbc);
 
             assertThat(repository.search("audit", MetadataFilter.parse(null, null)))
-                    .extracting(ChunkSearchRepository.Chunk::docId).containsExactly("a", "b", "d");
+                    .extracting(ChunkSearchRepository.Chunk::docId).containsExactly("a", "d");
             assertThat(repository.search("audit", MetadataFilter.parse(
                     List.of("source:eq:O'Reilly: audit.pdf", "page:gt:2", "is_latest:eq:true"), "AND")))
                     .extracting(ChunkSearchRepository.Chunk::docId).containsExactly("a");
             assertThat(repository.search("audit", MetadataFilter.parse(
-                    List.of("source:eq:O'Reilly: audit.pdf", "page:eq:2"), "OR")))
-                    .extracting(ChunkSearchRepository.Chunk::docId).containsExactly("a", "b");
+                    List.of("source:eq:O'Reilly: audit.pdf", "doc_id:eq:d"), "OR")))
+                    .extracting(ChunkSearchRepository.Chunk::docId).containsExactly("a", "d");
             assertThat(repository.search("audit", MetadataFilter.parse(
                     List.of("page:gt:2"), "AND")))
                     .extracting(ChunkSearchRepository.Chunk::docId).containsExactly("a");
             assertThat(repository.search("audit", MetadataFilter.parse(
                     List.of("source:eq:O'Reilly: audit.pdf", "page:eq:2"), null))).isEmpty();
+            assertThat(repository.search("audit", MetadataFilter.parse(List.of("version:eq:1"), null)))
+                    .extracting(ChunkSearchRepository.Chunk::docId).containsExactly("b", "d");
+            assertThat(repository.search("audit", MetadataFilter.parse(List.of("is_latest:eq:false"), null)))
+                    .extracting(ChunkSearchRepository.Chunk::docId).containsExactly("b");
+            insert(jdbc, "e", "MFA enrollment audit", """
+                    {"doc_id":"e","page":6,"is_latest":true}
+                    """);
+            insert(jdbc, "f", "Multi-factor authentication enrollment audit", """
+                    {"doc_id":"f","page":6,"is_latest":true}
+                    """);
+            insert(jdbc, "g", "Multi-factor authentication device change", """
+                    {"doc_id":"g","page":6,"is_latest":true}
+                    """);
+            var dictionary = new TermDictionary(new ClassPathResource("acronyms.yml"));
+            assertThat(repository.search(dictionary.expand("MFA enrollment"),
+                    MetadataFilter.parse(List.of("page:eq:6"), null), null))
+                    .extracting(ChunkSearchRepository.Chunk::docId).containsExactlyInAnyOrder("e", "f");
         } finally {
             dataSource.destroy();
         }

@@ -2,6 +2,7 @@ package com.edupulse.retrievalpre;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.StringJoiner;
@@ -12,8 +13,10 @@ import org.springframework.stereotype.Repository;
 @Repository
 class ChunkSearchRepository {
 
+    static final int RESULT_LIMIT = 20;
+
     private static final String MATCHING_CHUNKS = """
-            WITH search AS (SELECT plainto_tsquery('simple', ?) AS terms)
+            WITH search AS (SELECT %s AS terms)
             SELECT id, content, metadata->>'doc_id' AS doc_id, metadata->>'source' AS source,
                    metadata->>'version' AS version, metadata->>'page' AS page,
                    metadata->>'chunk_index' AS chunk_index
@@ -28,25 +31,53 @@ class ChunkSearchRepository {
     }
 
     List<Chunk> search(String query, MetadataFilter filter) {
-        List<Object> parameters = new ArrayList<>();
-        parameters.add(query);
-        StringBuilder sql = new StringBuilder(MATCHING_CHUNKS);
+        return search(List.of(List.of(query)), filter, null);
+    }
 
+    List<Chunk> search(List<List<String>> groups, MetadataFilter filter, Duration timeout) {
+        List<Object> parameters = new ArrayList<>();
+        var terms = new StringJoiner(" && ");
+        for (List<String> group : groups) {
+            var alternatives = new StringJoiner(" || ", "(", ")");
+            for (String term : group) {
+                alternatives.add("plainto_tsquery('simple', ?)");
+                parameters.add(term);
+            }
+            terms.add(alternatives.toString());
+        }
+        var sql = new StringBuilder(MATCHING_CHUNKS.formatted(terms));
+        boolean historicalFilter = filter.conditions().stream().anyMatch(condition ->
+                condition.field() == MetadataFilter.Field.VERSION || condition.field() == MetadataFilter.Field.IS_LATEST);
+        if (!historicalFilter) {
+            sql.append(" AND metadata->>'is_latest' IS DISTINCT FROM 'false'\n");
+        }
         if (!filter.conditions().isEmpty()) {
-            StringJoiner conditions = new StringJoiner(" " + filter.mode().name() + " ", " AND (", ")\n");
+            var conditions = new StringJoiner(" " + filter.mode().name() + " ", " AND (", ")\n");
             for (MetadataFilter.Condition condition : filter.conditions()) {
                 conditions.add("(" + predicate(condition) + ")");
                 parameters.add(condition.value());
             }
             sql.append(conditions);
         }
-        sql.append(" ORDER BY ts_rank(to_tsvector('simple', content), search.terms) DESC, id LIMIT 20");
+        sql.append(" ORDER BY ts_rank(to_tsvector('simple', content), search.terms) DESC, id LIMIT ").append(RESULT_LIMIT);
 
-        return jdbc.query(sql.toString(), (row, index) -> new Chunk(
-                row.getString("id"), row.getString("content"), row.getString("doc_id"),
-                row.getString("source"), readInteger(row, "version"),
-                readInteger(row, "page"), readInteger(row, "chunk_index")),
-                parameters.toArray());
+        return jdbc.query(connection -> {
+            var statement = connection.prepareStatement(sql.toString());
+            try {
+                if (timeout != null) {
+                    statement.setQueryTimeout(Math.toIntExact(timeout.toSeconds() + 1));
+                }
+                for (int i = 0; i < parameters.size(); i++) {
+                    statement.setObject(i + 1, parameters.get(i));
+                }
+                return statement;
+            } catch (SQLException ex) {
+                statement.close();
+                throw ex;
+            }
+        }, (row, index) -> new Chunk(row.getString("id"), row.getString("content"), row.getString("doc_id"),
+                row.getString("source"), readInteger(row, "version"), readInteger(row, "page"),
+                readInteger(row, "chunk_index")));
     }
 
     private static Integer readInteger(ResultSet row, String column) throws SQLException {

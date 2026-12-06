@@ -1,63 +1,70 @@
 # Retrieval Pre
 
-Retrieval Pre implements Story 3, Tasks 1 and 2. It validates metadata filters, normalizes a search query and returns up to 20 matching chunks from the shared PostgreSQL `vector_store` table. PostgreSQL full-text search ranks the matches by relevance.
+Story 3 prepares a query and returns up to 20 matching chunks from the shared PostgreSQL table.
+
+1. **Filter by metadata.** Search by fields such as document, version or page.
+2. **Clean the query.** `Could you, MFA enrollment??` becomes `MFA enrollment`. The original query stays in the application log.
+3. **Expand terms.** The [editable dictionary](src/main/resources/acronyms.yml) lets `MFA` and `multi-factor authentication` match either form. It matches whole terms and leaves unknown terms alone.
+4. **Try other wording.** Ollama suggests extra queries. The service uses the same filters for each one and combines rankings without duplicate chunks. On failure, timeout or budget exhaustion, it returns the original search results.
 
 ## Search API
 
-Call `GET /search` directly or `GET /retrieval-pre/search` through the gateway. Pass the query exactly once as `q`. The service strips trailing question marks and leading phrases such as `please`, `kindly`, `could you`, `would you` and `can you`. It preserves internal punctuation and letter case. Normalizing an already normalized query produces the same result. The original accepted query is recorded in the application log, with line controls escaped.
+Use `GET /search` directly or `GET /retrieval-pre/search` through the gateway. Pass the query as `q`. Repeat `filter=field:operator:value` for multiple conditions. The default `AND` requires all conditions, while `filterMode=OR` requires at least one. Use `expand=false` to skip the extra queries and keep dictionary expansion.
 
-Use `filter=field:operator:value` once per condition. The default `filterMode=AND` requires every condition. `filterMode=OR` requires at least one. Omitting `filter` searches all matching chunks. Percent-encode each parameter value or use your client's parameter editor.
+| Fields | Operators |
+| --- | --- |
+| `doc_id`, `source`, `checksum`, `source_url` | `eq`, `ne` |
+| `version`, `page`, `chunk_index` | `eq`, `ne`, `gt`, `gte`, `lt`, `lte` |
+| `is_latest` | `eq`, `ne` |
 
-| Type | Fields | Operators |
-| --- | --- | --- |
-| Text | `doc_id`, `source`, `checksum`, `source_url` | `eq`, `ne` |
-| Integer | `version`, `page`, `chunk_index` | `eq`, `ne`, `gt`, `gte`, `lt`, `lte` |
-| Boolean | `is_latest` | `eq`, `ne` |
-
-Text comparisons are case sensitive. `page` and `version` start at 1, while `chunk_index` starts at 0. Boolean values are `true` or `false`. Missing metadata never satisfies a condition, including `ne`. The service accepts up to 16 conditions, 512 characters per filter value and 4096 characters for `q`. Invalid filters return HTTP 400 with `code: "invalid_filter"` and `validFields`. A missing or empty normalized query returns HTTP 400 with `code: "invalid_query"`. Query and filter values are bound as SQL parameters.
+By default, the search skips archived versions and keeps documents without version markers. An explicit `version` or `is_latest` filter allows version history to be searched. To require a specific version alongside other filters, use `AND`. Invalid input returns HTTP 400. An empty result set returns HTTP 200.
 
 ```powershell
-curl.exe --get http://localhost:8083/search --data-urlencode "q=Please, access control??" --data-urlencode "filter=version:eq:1" --data-urlencode "filter=page:gte:2"
-curl.exe --get http://localhost:8083/search --data-urlencode "q=access control" --data-urlencode "filterMode=OR" --data-urlencode "filter=page:eq:1" --data-urlencode "filter=page:eq:2"
+curl.exe --get http://localhost:8080/retrieval-pre/search --data-urlencode "q=Could you, MFA enrollment??" --data-urlencode "filter=version:eq:2" --data-urlencode "filter=page:gte:1"
 ```
 
-The response has `normalizedQuery` and `results`. Each result contains `id`, `docId`, `content`, `source`, `version`, `page` and `chunkIndex`. An empty result set returns HTTP 200. Import [the Postman collection](postman/retrieval-pre.postman_collection.json) for examples with and without filters, including AND, OR and invalid requests.
+The response contains `normalizedQuery` and `results`. More examples are in the [Postman collection](postman/retrieval-pre.postman_collection.json).
+
+## Handoff to Story 4
+
+`GET /retrieval-pre/search/candidates` uses the same search settings and returns `query` and `candidates`. Send that JSON directly to `POST /retrieval-post/api/v1/retrieval/rerank`. Skip the call if there are no candidates. Story 4's `/answer` still runs its own search.
+
+```powershell
+$gateway = "http://localhost:8080"
+$payload = Invoke-RestMethod "$gateway/retrieval-pre/search/candidates?q=MFA%20enrollment"
+if ($payload.candidates.Count -gt 0) {
+    Invoke-RestMethod -Method Post "$gateway/retrieval-post/api/v1/retrieval/rerank" -ContentType "application/json" -Body ($payload | ConvertTo-Json -Depth 6)
+}
+```
 
 ## Run locally
 
-Use Java 21 or later and a PostgreSQL database initialized by `ingest-static`. Run ingestion first to populate the table. Set the connection values for that database before starting the module.
-
-| Variable | Default |
-| --- | --- |
-| `POSTGRES_HOST` | `localhost` |
-| `POSTGRES_PORT` | `5432` |
-| `POSTGRES_DB` | `edupulse` |
-| `POSTGRES_USER` | `edupulse` |
-| `POSTGRES_PASSWORD` | Required |
-| `SERVER_PORT` | `8083` |
-| `EUREKA_ENABLED` | `true` |
-| `EUREKA_URI` | `http://localhost:8761/eureka` |
-
-From this directory in PowerShell, disable Eureka for a direct local run and start the service.
+Use Java 21+ and a PostgreSQL database populated by `ingest-static`. Set `POSTGRES_PASSWORD`. By default, the service uses `localhost:5432`, database and user `edupulse`, and HTTP port `8083`.
 
 ```powershell
 $env:EUREKA_ENABLED = "false"
 .\mvnw.cmd spring-boot:run
 ```
 
-Check `http://localhost:8083/actuator/health`. On Linux or macOS use `./mvnw` in place of `.\mvnw.cmd`.
+For multi-query search, run Ollama and make the configured model available. The service logs added time and token use when available.
+
+| Setting | Default |
+| --- | --- |
+| `OLLAMA_BASE_URL` | `http://localhost:11434` locally, `http://host.docker.internal:11434` in Compose |
+| `APP_QUERY_EXPANSION_MODEL` | `llama3.2` |
+| `APP_QUERY_EXPANSION_ENABLED` | `true` |
+| `APP_QUERY_EXPANSION_VARIANTS` | `3` (1–6) |
+| `APP_QUERY_EXPANSION_MAX_ADDED_LATENCY` | `1500ms` |
+| `APP_QUERY_EXPANSION_MAX_OUTPUT_TOKENS` | `96` |
+| `APP_QUERY_EXPANSION_MAX_TOTAL_TOKENS` | `512` |
+| `APP_QUERY_EXPANSION_DICTIONARY` | `classpath:acronyms.yml` |
+
+Set `APP_QUERY_EXPANSION_DICTIONARY` to a file resource to use a custom dictionary, then restart the service. In Docker, make the file available inside the container.
 
 ## Run with Docker
 
-From the repository root, fill in the shared `.env` using `.env.example` and start the service with the gateway. Compose starts the database and service registry dependencies.
-
-```powershell
-docker compose up --build -d retrieval-pre api-gateway
-docker build -t edupulse-retrieval-pre ./retrieval-pre
-```
-
-The standalone build uses the same Dockerfile as Compose. The gateway URL for searches is `http://localhost:8080/retrieval-pre/search`.
+Fill in `.env` using `.env.example`, then run `docker compose up --build -d retrieval-pre api-gateway` from the repository root. Start `retrieval-post` too if you want to try the handoff.
 
 ## Tests
 
-From this directory, run `.\mvnw.cmd test` for normalization and HTTP contract tests. To also run the PostgreSQL test, set `RETRIEVAL_TEST_DB_URL` to a test database JDBC URL and `RETRIEVAL_TEST_DB_PASSWORD` to its `postgres` user's password. The test uses a connection-local temporary table and fixtures. It checks unfiltered searches, numeric and boolean comparisons, AND/OR grouping and text values containing punctuation.
+Run `.\mvnw.cmd test` from this module. To include the PostgreSQL tests, set `RETRIEVAL_TEST_DB_URL` and `RETRIEVAL_TEST_DB_PASSWORD` for a test database. All 55 tests passed with PostgreSQL enabled. With fixed query variants and five test questions, Recall@5 went from **0.40** to **1.00**. The handoff JSON was also accepted by Story 4's reranking endpoint.

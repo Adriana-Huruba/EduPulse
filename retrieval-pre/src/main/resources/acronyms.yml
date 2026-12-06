@@ -1,0 +1,18 @@
+# Each key and its alternatives can be used in either direction.
+MFA:
+  - multi-factor authentication
+  - multifactor authentication
+RBAC:
+  - role-based access control
+SSO:
+  - single sign-on
+IAM:
+  - identity and access management
+SIEM:
+  - security information and event management
+PII:
+  - personally identifiable information
+audit log:
+  - audit trail
+least privilege:
+  - minimum permissions

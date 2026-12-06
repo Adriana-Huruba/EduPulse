@@ -25,7 +25,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
-@SpringBootTest(properties = {"eureka.client.enabled=false", "spring.datasource.password=unused"})
+@SpringBootTest(properties = {"eureka.client.enabled=false", "spring.datasource.password=unused", "app.query-expansion.enabled=false"})
 @AutoConfigureMockMvc
 @ExtendWith(OutputCaptureExtension.class)
 class RetrievalPreApplicationTests {
@@ -56,6 +56,41 @@ class RetrievalPreApplicationTests {
                 new MetadataFilter.Condition(MetadataFilter.Field.PAGE, MetadataFilter.Operator.GTE, 3),
                 new MetadataFilter.Condition(MetadataFilter.Field.SOURCE, MetadataFilter.Operator.EQ, "manual.pdf"));
         assertThat(output.getOut()).contains("Search query=\"Could you, audit policy???\"");
+    }
+
+    @Test
+    void exportsFilteredCandidatesInTheFormatExpectedByRerank() throws Exception {
+        var filter = MetadataFilter.parse(List.of("version:eq:2"), null);
+        var first = new ChunkSearchRepository.Chunk("c-2", "Audit policy", "policy", "manual.pdf", 2, 3, 0);
+        var second = new ChunkSearchRepository.Chunk("c-1", "Audit requirements", "policy", "manual.pdf", 2, 4, 1);
+        given(repository.search("audit", filter)).willReturn(List.of(first, second));
+
+        mvc.perform(get("/search/candidates").param("q", "Could you, audit??")
+                        .param("filter", "version:eq:2").param("expand", "false"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.query").value("audit"))
+                .andExpect(jsonPath("$.candidates[0].id").value("c-2"))
+                .andExpect(jsonPath("$.candidates[0].content").value("Audit policy"))
+                .andExpect(jsonPath("$.candidates[0].docId").value("policy"))
+                .andExpect(jsonPath("$.candidates[0].source").value("manual.pdf"))
+                .andExpect(jsonPath("$.candidates[0].version").value(2))
+                .andExpect(jsonPath("$.candidates[0].page").value(3))
+                .andExpect(jsonPath("$.candidates[0].chunkIndex").value(0))
+                .andExpect(jsonPath("$.candidates[0].vectorScore").doesNotExist())
+                .andExpect(jsonPath("$.candidates[1].id").value("c-1"));
+        verify(repository).search("audit", filter);
+    }
+
+    @Test
+    void returnsAnEmptyBatchWhenThereAreNoCandidates() throws Exception {
+        var filter = MetadataFilter.parse(null, null);
+        given(repository.search("unknown phrase", filter)).willReturn(List.of());
+
+        mvc.perform(get("/search/candidates").param("q", "unknown phrase"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.query").value("unknown phrase"))
+                .andExpect(jsonPath("$.candidates").isArray())
+                .andExpect(jsonPath("$.candidates").isEmpty());
     }
 
     @Test

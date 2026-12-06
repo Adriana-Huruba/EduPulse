@@ -17,26 +17,32 @@ import org.springframework.web.bind.annotation.RestController;
 class SearchController {
 
     private static final Logger log = LoggerFactory.getLogger(SearchController.class);
-    private static final Set<String> PARAMETERS = Set.of("q", "filter", "filterMode");
+    private static final Set<String> PARAMETERS = Set.of("q", "filter", "filterMode", "expand");
 
     private final QueryNormalizer normalizer;
-    private final ChunkSearchRepository repository;
+    private final QuerySearchService searchService;
 
-    SearchController(QueryNormalizer normalizer, ChunkSearchRepository repository) {
+    SearchController(QueryNormalizer normalizer, QuerySearchService searchService) {
         this.normalizer = normalizer;
-        this.repository = repository;
+        this.searchService = searchService;
     }
 
     @GetMapping("/search")
     SearchResponse search(@RequestParam MultiValueMap<String, String> parameters) {
         if (!PARAMETERS.containsAll(parameters.keySet())) {
-            throw new MetadataFilter.InvalidFilter("Unknown parameter. Use q, filter or filterMode.");
+            throw new MetadataFilter.InvalidFilter("Unknown parameter. Use q, filter, filterMode or expand.");
         }
         String original = single(parameters.get("q"));
         MetadataFilter filter = MetadataFilter.parse(parameters.get("filter"), filterMode(parameters.get("filterMode")));
         String normalized = normalizer.normalize(original);
         log.info("Search query=\"{}\", filterCount={}", QueryNormalizer.logValue(original), filter.conditions().size());
-        return new SearchResponse(normalized, repository.search(normalized, filter));
+        return new SearchResponse(normalized, searchService.search(normalized, filter, expand(parameters.get("expand"))));
+    }
+
+    @GetMapping("/search/candidates")
+    CandidateBatch candidates(@RequestParam MultiValueMap<String, String> parameters) {
+        SearchResponse result = search(parameters);
+        return new CandidateBatch(result.normalizedQuery(), result.results());
     }
 
     @ExceptionHandler(MetadataFilter.InvalidFilter.class)
@@ -60,6 +66,16 @@ class SearchController {
         return queries.getFirst();
     }
 
+    private static boolean expand(List<String> values) {
+        if (values == null) {
+            return true;
+        }
+        if (values.size() != 1 || !Set.of("true", "false").contains(values.getFirst())) {
+            throw new QueryNormalizer.InvalidQuery("expand must be true or false and appear at most once.");
+        }
+        return Boolean.parseBoolean(values.getFirst());
+    }
+
     private static String filterMode(List<String> modes) {
         if (modes == null) {
             return null;
@@ -71,6 +87,8 @@ class SearchController {
     }
 
     record SearchResponse(String normalizedQuery, List<ChunkSearchRepository.Chunk> results) {}
+
+    record CandidateBatch(String query, List<ChunkSearchRepository.Chunk> candidates) {}
 
     record FilterError(String code, String message, List<String> validFields) {}
 
