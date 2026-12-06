@@ -4,7 +4,7 @@ A RAG (retrieval-augmented generation) system split into Spring Boot microservic
 
 **Epic 1: RAG, deadline December 7.** Each story has its own microservice.
 
-> **Current state:** Story 1, Tasks 1–3 (PDF ingestion, atomic update process, and delete with orphan check in `ingest-static`), Story 2, Tasks 1–3 (internet ingestion, versioning, and automation in `ingest-dynamic`), and Story 3, Tasks 1 and 2 (`retrieval-pre`) are implemented with automated tests. See [Story status](#story-status).
+> **Current state:** Story 1, Tasks 1–4 (all static ingestion tasks in `ingest-static`), Story 2, Tasks 1–3 (internet ingestion, versioning, and automation in `ingest-dynamic`), and Story 3, Tasks 1 and 2 (`retrieval-pre`) are implemented with automated tests. See [Story status](#story-status).
 
 ---
 
@@ -213,6 +213,10 @@ Legend: **Done** / **Skeleton** (the module exists and runs but has no feature c
 - `DELETE /api/v1/ingest/documents/{docId}` — atomically deletes all chunks for a `doc_id`, verifies 0 remaining chunks, and runs an orphan check (safe `NOT_FOUND` message if the document does not exist)
 - `GET /api/v1/ingest/orphans` — checks `vector_store` for orphaned vectors (missing `doc_id`, `NULL` embeddings, or stale older static versions)
 - `GET /api/v1/ingest/search?q=<query>&topK=5` — runs similarity search over stored chunks (useful for verifying deleted content is no longer returned)
+- `GET /api/v1/ingest/manifest` — lists all entries in `ingestion_manifest` (`doc_id`, `source`, `checksum`, `version`, `timestamp`, `embedding_model`, `chunk_count`)
+- `GET /api/v1/ingest/manifest/{docId}` — returns the manifest entry for one `doc_id`
+- `GET /api/v1/ingest/manifest/reconcile` — reconciles `ingestion_manifest` against static documents in `vector_store` and reports any drift
+- `POST /api/v1/ingest/reindex` (optional `?embeddingModel=<model>`) — forces a full re-index of all PDFs in `app.ingest.pdf-dir`, updates the manifest, and verifies zero drift
 - `GET /api/v1/ingest/chunks/sample?size=20` — returns a random sample of chunks for manual quality inspection
 - `GET /api/v1/ingest/config` — returns active chunking and embedding configuration
 
@@ -221,12 +225,17 @@ Legend: **Done** / **Skeleton** (the module exists and runs but has no feature c
 - **Atomic replacement:** When the checksum changes, PDF extraction and chunking run outside the database transaction (so corrupt/blank files fail fast without touching existing data). Inserting the new version's chunks (`vectorStore.add`) and deleting the previous version's chunks (`ChunkRepository.deleteOtherVersions`) execute inside a single Spring `TransactionOperations` transaction guarded by a PostgreSQL transaction-scoped advisory lock (`pg_advisory_xact_lock`). Under PostgreSQL MVCC, concurrent queries see either the complete old version or the complete new version—never a mix and never an empty result.
 - **Failure safety:** Any error mid-update (embedding failure, partial batch insert failure, or delete failure) rolls back the entire transaction, leaving the previous version intact.
 - **Incomplete-version repair:** If a previous version has fewer stored chunks than its recorded `chunk_count`, re-ingesting the same checksum repairs it atomically under the same version number without creating duplicates.
-- **Automated tests:** `AtomicUpdateProcessTest` (8 tests), `DeleteProcessTest` (6 tests covering delete by `doc_id`, query exclusion after delete, orphan check detection, safe delete of non-existent documents, transaction rollback on failure, and input validation), `PdfIngestionServiceTest`, `PdfIngestionControllerTest`, `StructureAwareChunkerTest`, `PdfTextExtractorTest`, and `TextCleanerTest` (36 tests total).
+- **Automated tests:** `AtomicUpdateProcessTest` (8 tests), `DeleteProcessTest` (6 tests), `ManifestAndReindexTest` (5 tests covering manifest schema on ingest/update/delete, zero-drift reconciliation, drift detection, full re-index with a different embedding model, rollback safety, and corrupt-file isolation), `PdfIngestionServiceTest` (7 tests), `PdfIngestionControllerTest` (7 tests), `StructureAwareChunkerTest` (3 tests), `PdfTextExtractorTest` (3 tests), and `TextCleanerTest` (3 tests) — **42 tests total**.
 
 **Delete process & orphan check (Task 3):**
-- `DELETE /api/v1/ingest/documents/{docId}` deletes every chunk matching `metadata->>'doc_id'` inside a single transaction guarded by `pg_advisory_xact_lock`, verifies `countByDocId(docId) == 0`, and runs an orphan check.
+- `DELETE /api/v1/ingest/documents/{docId}` deletes every chunk matching `metadata->>'doc_id'` inside a single transaction guarded by `pg_advisory_xact_lock`, removes the matching `ingestion_manifest` entry, verifies `countByDocId(docId) == 0`, and runs an orphan check.
 - Deleting a non-existent `doc_id` is safe and returns HTTP `200` with `status: "NOT_FOUND"`, `deletedChunks: 0`, and a clear message.
 - `GET /api/v1/ingest/orphans` scans `vector_store` for rows with missing/blank `doc_id`, `NULL` embeddings, or stale older versions of static documents (ignoring `ingest-dynamic` rows that intentionally keep version history via `is_latest`).
+
+**Ingestion manifest & full re-index (Task 4):**
+- Table `public.ingestion_manifest` (auto-created on startup by `ManifestRepository`) records `doc_id`, `source`, `checksum`, `version`, `ingested_at` (`timestamp`), `embedding_model`, and `chunk_count` inside the same PostgreSQL transaction as every ingest, update, delete, and re-index.
+- Reconciliation scripts (`ingest-static/scripts/reconcile.ps1` and `ingest-static/scripts/reconcile.sh`) call `GET /api/v1/ingest/manifest/reconcile` and exit `0` on zero drift or `1` if any missing/mismatched entry is found.
+- `POST /api/v1/ingest/reindex` re-embeds and atomically replaces every PDF in `app.ingest.pdf-dir` (even when checksums are unchanged), updates the manifest with the new `embedding_model`, and runs reconciliation automatically. When switching to a model with different vector dimensions (e.g., `nomic-embed-text` 768 → `all-minilm` 384 or `mxbai-embed-large` 1024), update `APP_EMBEDDING_MODEL` and `EMBEDDING_DIMENSIONS` in `.env`, drop `vector_store`, restart `ingest-static` (which recreates `vector_store` with the new dimensions), and call `POST /api/v1/ingest/reindex`.
 - Ready-to-import Postman collection: `ingest-static/postman/ingest-static.postman_collection.json`.
 
 | Task | Status |
@@ -234,7 +243,7 @@ Legend: **Done** / **Skeleton** (the module exists and runs but has no feature c
 | 1. PDF ingestion: parse, structure-aware chunking with overlap, embed, store with metadata schema and stable `doc_id` | **Done** |
 | 2. Update process: checksum comparison, idempotent re-ingest, atomic replacement of old chunks | **Done** |
 | 3. Delete process: remove all chunks by `doc_id`, with a check for orphaned vectors | **Done** |
-| 4. Ingestion manifest and re-index support | Not started |
+| 4. Ingestion manifest and re-index support | **Done** |
 
 ### Story 2: Dynamic ingestion resources (`ingest-dynamic`, port 8082)
 

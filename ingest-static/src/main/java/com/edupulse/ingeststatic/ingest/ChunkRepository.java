@@ -52,8 +52,14 @@ public class ChunkRepository {
      * @param checksum       checksum of that version
      * @param storedChunks   chunks of that version actually present
      * @param expectedChunks chunk count recorded in the metadata when the version was written
+     * @param embeddingModel embedding model recorded in the metadata (may be null for legacy chunks)
      */
-    public record StoredVersion(int version, String checksum, int storedChunks, int expectedChunks) {
+    public record StoredVersion(int version, String checksum, int storedChunks, int expectedChunks,
+                                String embeddingModel) {
+
+        public StoredVersion(int version, String checksum, int storedChunks, int expectedChunks) {
+            this(version, checksum, storedChunks, expectedChunks, null);
+        }
 
         /** False when a previous ingestion stopped before all chunks were written. */
         public boolean isComplete() {
@@ -61,14 +67,54 @@ public class ChunkRepository {
         }
     }
 
+    /**
+     * Aggregated view of one static document in {@code vector_store}, used for manifest reconciliation.
+     */
+    public record VectorDocumentSummary(
+            String docId,
+            String source,
+            String checksum,
+            int version,
+            String embeddingModel,
+            int chunkCount) {
+    }
+
     public Optional<StoredVersion> findLatestVersion(String docId) {
         String sql = "SELECT (metadata->>'version')::int AS version, metadata->>'checksum' AS checksum, "
-                + "COUNT(*) AS stored, MAX((metadata->>'chunk_count')::int) AS expected "
+                + "COUNT(*) AS stored, MAX((metadata->>'chunk_count')::int) AS expected, "
+                + "MAX(metadata->>'embedding_model') AS embedding_model "
                 + "FROM " + table + " WHERE metadata->>'doc_id' = ? "
                 + "GROUP BY 1, 2 ORDER BY 1 DESC LIMIT 1";
         List<StoredVersion> rows = jdbc.query(sql, (rs, i) -> new StoredVersion(
-                rs.getInt("version"), rs.getString("checksum"), rs.getInt("stored"), rs.getInt("expected")), docId);
+                rs.getInt("version"), rs.getString("checksum"), rs.getInt("stored"), rs.getInt("expected"),
+                rs.getString("embedding_model")), docId);
         return rows.stream().findFirst();
+    }
+
+    /**
+     * Summarizes all static documents (rows without {@code is_latest}) currently stored in
+     * {@code vector_store}, grouped by {@code doc_id}, for reconciliation against the manifest.
+     */
+    public List<VectorDocumentSummary> findStaticDocumentSummaries() {
+        String sql = "SELECT metadata->>'doc_id' AS doc_id, "
+                + "MAX(metadata->>'source') AS source, "
+                + "MAX(metadata->>'checksum') AS checksum, "
+                + "MAX((metadata->>'version')::int) AS version, "
+                + "MAX(metadata->>'embedding_model') AS embedding_model, "
+                + "COUNT(*) AS chunk_count "
+                + "FROM " + table + " "
+                + "WHERE metadata->>'doc_id' IS NOT NULL "
+                + "AND btrim(metadata->>'doc_id') <> '' "
+                + "AND metadata->>'is_latest' IS NULL "
+                + "GROUP BY metadata->>'doc_id' "
+                + "ORDER BY metadata->>'doc_id'";
+        return jdbc.query(sql, (rs, i) -> new VectorDocumentSummary(
+                rs.getString("doc_id"),
+                rs.getString("source"),
+                rs.getString("checksum"),
+                rs.getInt("version"),
+                rs.getString("embedding_model"),
+                rs.getInt("chunk_count")));
     }
 
     /**

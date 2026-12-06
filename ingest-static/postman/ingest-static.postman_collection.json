@@ -1,7 +1,7 @@
 {
   "info": {
-    "name": "EduPulse Ingest Static (Story 1 - Tasks 1 & 2)",
-    "description": "Postman collection for testing static PDF ingestion, checksum comparison, idempotent re-ingest, atomic updates, and chunk/status inspection.",
+    "name": "EduPulse Ingest Static (Story 1 - Tasks 1, 2, 3 & 4)",
+    "description": "Postman collection for testing all Story 1 tasks: PDF ingestion, checksum comparison, atomic updates, delete with orphan check, ingestion manifest, reconciliation, and full re-index.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -411,6 +411,300 @@
             "type": "text/javascript",
             "exec": [
               "pm.test(\"HTTP 404\", () => pm.response.to.have.status(404));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "12. Search Chunks (Task 3 - Verify Before/After Delete)",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/ingest/search?q=ISO%2027001&topK=5",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "ingest",
+            "search"
+          ],
+          "query": [
+            {
+              "key": "q",
+              "value": "ISO 27001"
+            },
+            {
+              "key": "topK",
+              "value": "5"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Returns array of chunks\", () => pm.expect(pm.response.json()).to.be.an(\"array\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "13. Delete Document by docId (Task 3)",
+      "request": {
+        "method": "DELETE",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/ingest/documents/{{docId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "ingest",
+            "documents",
+            "{{docId}}"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const json = pm.response.json();",
+              "pm.test(\"Document deleted with zero remaining and zero orphans\", () => {",
+              "  pm.expect(json.status).to.eql(\"DELETED\");",
+              "  pm.expect(json.deletedChunks).to.be.above(0);",
+              "  pm.expect(json.remainingChunks).to.eql(0);",
+              "  pm.expect(json.orphanedVectors).to.eql(0);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "14. Delete Non-Existent Document (Task 3 - Expect NOT_FOUND)",
+      "request": {
+        "method": "DELETE",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/ingest/documents/00000000-0000-0000-0000-000000000000",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "ingest",
+            "documents",
+            "00000000-0000-0000-0000-000000000000"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const json = pm.response.json();",
+              "pm.test(\"Safe NOT_FOUND response with clear message\", () => {",
+              "  pm.expect(json.status).to.eql(\"NOT_FOUND\");",
+              "  pm.expect(json.deletedChunks).to.eql(0);",
+              "  pm.expect(json.message).to.include(\"not found\");",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "15. Check Orphaned Vectors (Task 3 - Expect 0 Orphans)",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/ingest/orphans",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "ingest",
+            "orphans"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const json = pm.response.json();",
+              "pm.test(\"Zero orphaned vectors\", () => {",
+              "  pm.expect(json.clean).to.eql(true);",
+              "  pm.expect(json.totalOrphans).to.eql(0);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "16. List Ingestion Manifest (Task 4)",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/ingest/manifest",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "ingest",
+            "manifest"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const entries = pm.response.json();",
+              "pm.test(\"Manifest entries carry required schema\", () => {",
+              "  pm.expect(entries).to.be.an(\"array\");",
+              "  if (entries.length > 0) {",
+              "    const e = entries[0];",
+              "    pm.expect(e).to.have.keys(\"docId\", \"source\", \"checksum\", \"version\", \"timestamp\", \"embeddingModel\", \"chunkCount\");",
+              "  }",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "17. Get Manifest Entry by docId (Task 4)",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/ingest/manifest/{{docId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "ingest",
+            "manifest",
+            "{{docId}}"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const e = pm.response.json();",
+              "pm.test(\"Entry matches docId\", () => pm.expect(e.docId).to.eql(pm.collectionVariables.get(\"docId\")));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "18. Reconcile Manifest vs Vector Store (Task 4 - Expect 0 Drift)",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/ingest/manifest/reconcile",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "ingest",
+            "manifest",
+            "reconcile"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const report = pm.response.json();",
+              "pm.test(\"Zero drift between manifest and vector store\", () => {",
+              "  pm.expect(report.inSync).to.eql(true);",
+              "  pm.expect(report.driftCount).to.eql(0);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "19. Full Re-Index Directory (Task 4)",
+      "request": {
+        "method": "POST",
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/ingest/reindex",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "ingest",
+            "reindex"
+          ],
+          "query": [
+            {
+              "key": "embeddingModel",
+              "value": "nomic-embed-text",
+              "disabled": true,
+              "description": "Optional override; omit to use active APP_EMBEDDING_MODEL."
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const r = pm.response.json();",
+              "pm.test(\"Re-index succeeded and reconciled with 0 drift\", () => {",
+              "  pm.expect(r.failed).to.eql(0);",
+              "  pm.expect(r.reconciled).to.eql(true);",
+              "  pm.expect(r.driftCount).to.eql(0);",
+              "});"
             ]
           }
         }

@@ -21,8 +21,11 @@ import com.edupulse.ingeststatic.ingest.ChunkView;
 import com.edupulse.ingeststatic.ingest.DeleteResult;
 import com.edupulse.ingeststatic.ingest.DocumentStatusView;
 import com.edupulse.ingeststatic.ingest.IngestionResult;
+import com.edupulse.ingeststatic.ingest.ManifestEntry;
 import com.edupulse.ingeststatic.ingest.OrphanCheckResult;
 import com.edupulse.ingeststatic.ingest.PdfIngestionService;
+import com.edupulse.ingeststatic.ingest.ReconciliationReport;
+import com.edupulse.ingeststatic.ingest.ReindexResult;
 
 /**
  * REST API for static PDF ingestion and chunk inspection.
@@ -100,6 +103,34 @@ public class PdfIngestionController {
             @RequestParam("q") String query,
             @RequestParam(name = "topK", defaultValue = "5") int topK) {
         return ingestionService.searchChunks(query, topK);
+    }
+
+    /** Lists all entries recorded in the ingestion manifest (Story 1, Task 4). */
+    @GetMapping("/manifest")
+    public List<ManifestEntry> listManifest() {
+        return ingestionService.listManifest();
+    }
+
+    /** Reconciles the ingestion manifest against static documents in the vector store. */
+    @GetMapping("/manifest/reconcile")
+    public ReconciliationReport reconcileManifest() {
+        return ingestionService.reconcileManifest();
+    }
+
+    /** Returns the manifest entry for a single {@code doc_id}. */
+    @GetMapping("/manifest/{docId}")
+    public ManifestEntry manifestEntry(@PathVariable String docId) {
+        return ingestionService.getManifestEntry(docId);
+    }
+
+    /**
+     * Forces a full re-index of every PDF in the configured directory with the active (or specified)
+     * embedding model, updating the manifest and running reconciliation afterwards.
+     */
+    @PostMapping("/reindex")
+    public ReindexResult reindex(
+            @RequestParam(name = "embeddingModel", required = false) String embeddingModel) {
+        return ingestionService.reindexDirectory(embeddingModel);
     }
 
     /** Returns a random sample of stored chunks (default 20) for manual quality verification. */

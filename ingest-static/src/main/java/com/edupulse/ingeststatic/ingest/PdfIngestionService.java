@@ -9,8 +9,11 @@ import java.nio.file.Paths;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -35,6 +38,7 @@ import com.edupulse.ingeststatic.exception.InvalidDocumentException;
 import com.edupulse.ingeststatic.exception.SourceNotFoundException;
 import com.edupulse.ingeststatic.exception.StorageException;
 import com.edupulse.ingeststatic.ingest.ChunkRepository.StoredVersion;
+import com.edupulse.ingeststatic.ingest.ChunkRepository.VectorDocumentSummary;
 import com.edupulse.ingeststatic.pdf.PageText;
 import com.edupulse.ingeststatic.pdf.PdfTextExtractor;
 import com.edupulse.ingeststatic.pdf.TextCleaner;
@@ -66,25 +70,33 @@ public class PdfIngestionService {
     private final StructureAwareChunker chunker;
     private final VectorStore vectorStore;
     private final ChunkRepository repository;
+    private final ManifestRepository manifestRepository;
     private final IngestProperties properties;
     private final TransactionOperations transactionOperations;
     private final ConcurrentHashMap<String, Object> documentLocks = new ConcurrentHashMap<>();
 
     @Autowired
     public PdfIngestionService(PdfTextExtractor extractor, StructureAwareChunker chunker, VectorStore vectorStore,
-                               ChunkRepository repository, IngestProperties properties,
-                               TransactionOperations transactionOperations) {
+                               ChunkRepository repository, ManifestRepository manifestRepository,
+                               IngestProperties properties, TransactionOperations transactionOperations) {
         this.extractor = extractor;
         this.chunker = chunker;
         this.vectorStore = vectorStore;
         this.repository = repository;
+        this.manifestRepository = manifestRepository;
         this.properties = properties;
         this.transactionOperations = transactionOperations;
     }
 
     PdfIngestionService(PdfTextExtractor extractor, StructureAwareChunker chunker, VectorStore vectorStore,
+                        ChunkRepository repository, IngestProperties properties,
+                        TransactionOperations transactionOperations) {
+        this(extractor, chunker, vectorStore, repository, null, properties, transactionOperations);
+    }
+
+    PdfIngestionService(PdfTextExtractor extractor, StructureAwareChunker chunker, VectorStore vectorStore,
                         ChunkRepository repository, IngestProperties properties) {
-        this(extractor, chunker, vectorStore, repository, properties, TransactionOperations.withoutTransaction());
+        this(extractor, chunker, vectorStore, repository, null, properties, TransactionOperations.withoutTransaction());
     }
 
     /**
@@ -95,12 +107,17 @@ public class PdfIngestionService {
      * @param content PDF bytes
      */
     public IngestionResult ingest(String source, byte[] content) {
+        return ingestInternal(source, content, false, null);
+    }
+
+    private IngestionResult ingestInternal(String source, byte[] content, boolean forceReindex,
+                                           String embeddingModelOverride) {
         long start = System.nanoTime();
         String normalizedSource = validateSource(source);
         validateContent(normalizedSource, content);
         String docId = DocumentIdentity.docId(normalizedSource);
         synchronized (documentLocks.computeIfAbsent(docId, k -> new Object())) {
-            return doIngest(normalizedSource, docId, content, start);
+            return doIngest(normalizedSource, docId, content, start, forceReindex, embeddingModelOverride);
         }
     }
 
@@ -119,6 +136,11 @@ public class PdfIngestionService {
 
     /** Ingests one file of the configured PDF directory, given by its path relative to that directory. */
     public IngestionResult ingestFile(String relativePath) {
+        return ingestFileInternal(relativePath, false, null);
+    }
+
+    private IngestionResult ingestFileInternal(String relativePath, boolean forceReindex,
+                                               String embeddingModelOverride) {
         if (relativePath == null || relativePath.isBlank()) {
             throw new InvalidDocumentException("The 'path' parameter is required");
         }
@@ -148,7 +170,7 @@ public class PdfIngestionService {
                         + properties.maxFileSizeBytes() + " bytes: " + relativePath);
             }
             String source = base.relativize(file).toString().replace('\\', '/');
-            return ingest(source, Files.readAllBytes(file));
+            return ingestInternal(source, Files.readAllBytes(file), forceReindex, embeddingModelOverride);
         } catch (IOException e) {
             throw new IngestionException("Could not read " + relativePath + ": " + e.getMessage(), e);
         }
@@ -238,6 +260,9 @@ public class PdfIngestionService {
                         throw new IllegalStateException("Delete verification failed: " + remaining
                                 + " leftover chunk(s) remain for doc_id=" + targetDocId);
                     }
+                    if (manifestRepository != null) {
+                        manifestRepository.deleteByDocId(targetDocId);
+                    }
                     OrphanCheckResult orphans = repository.checkOrphanedVectors();
                     return new AtomicDeleteOutcome(deleted, remaining, orphans);
                 });
@@ -320,14 +345,176 @@ public class PdfIngestionService {
         }
     }
 
-    private IngestionResult doIngest(String source, String docId, byte[] content, long start) {
+    /** Returns all entries recorded in the ingestion manifest (Story 1, Task 4). */
+    public List<ManifestEntry> listManifest() {
+        if (manifestRepository == null) {
+            return List.of();
+        }
+        try {
+            return manifestRepository.findAll();
+        } catch (DataAccessException e) {
+            throw new StorageException("Could not read the ingestion manifest: " + rootCauseMessage(e), e);
+        }
+    }
+
+    /** Returns the manifest entry for a single {@code doc_id}, or throws 404 if not recorded. */
+    public ManifestEntry getManifestEntry(String docId) {
+        if (docId == null || docId.isBlank()) {
+            throw new InvalidDocumentException("A non-blank 'docId' is required");
+        }
+        if (manifestRepository == null) {
+            throw new SourceNotFoundException("Manifest entry not found for doc_id: " + docId);
+        }
+        try {
+            return manifestRepository.findByDocId(docId.strip())
+                    .orElseThrow(() -> new SourceNotFoundException("Manifest entry not found for doc_id: " + docId));
+        } catch (DataAccessException e) {
+            throw new StorageException("Could not read the ingestion manifest: " + rootCauseMessage(e), e);
+        }
+    }
+
+    /**
+     * Reconciles {@code ingestion_manifest} against static documents in {@code vector_store}
+     * (Story 1, Task 4) and reports any missing or mismatched entries.
+     */
+    public ReconciliationReport reconcileManifest() {
+        List<ManifestEntry> manifestEntries = listManifest();
+        List<VectorDocumentSummary> vectorSummaries;
+        try {
+            vectorSummaries = repository.findStaticDocumentSummaries();
+        } catch (DataAccessException e) {
+            throw new StorageException("Could not read vector store summaries for reconciliation: "
+                    + rootCauseMessage(e), e);
+        }
+
+        Map<String, ManifestEntry> manifestById = new LinkedHashMap<>();
+        for (ManifestEntry entry : manifestEntries) {
+            manifestById.put(entry.docId(), entry);
+        }
+        Map<String, VectorDocumentSummary> vectorById = new LinkedHashMap<>();
+        for (VectorDocumentSummary summary : vectorSummaries) {
+            vectorById.put(summary.docId(), summary);
+        }
+
+        List<String> missingInVectorStore = new ArrayList<>();
+        List<String> missingInManifest = new ArrayList<>();
+        List<ReconciliationReport.DriftDetail> mismatched = new ArrayList<>();
+
+        for (ManifestEntry m : manifestEntries) {
+            VectorDocumentSummary v = vectorById.get(m.docId());
+            if (v == null) {
+                missingInVectorStore.add(m.docId());
+                continue;
+            }
+            if (m.chunkCount() != v.chunkCount()) {
+                mismatched.add(new ReconciliationReport.DriftDetail(
+                        m.docId(), "chunk_count", String.valueOf(m.chunkCount()), String.valueOf(v.chunkCount())));
+            }
+            if (m.version() != v.version()) {
+                mismatched.add(new ReconciliationReport.DriftDetail(
+                        m.docId(), "version", String.valueOf(m.version()), String.valueOf(v.version())));
+            }
+            if (!Objects.equals(m.checksum(), v.checksum())) {
+                mismatched.add(new ReconciliationReport.DriftDetail(
+                        m.docId(), "checksum", m.checksum(), v.checksum()));
+            }
+            if (!Objects.equals(m.embeddingModel(), v.embeddingModel())) {
+                mismatched.add(new ReconciliationReport.DriftDetail(
+                        m.docId(), "embedding_model", m.embeddingModel(), v.embeddingModel()));
+            }
+        }
+        for (VectorDocumentSummary v : vectorSummaries) {
+            if (!manifestById.containsKey(v.docId())) {
+                missingInManifest.add(v.docId());
+            }
+        }
+
+        ReconciliationReport report = ReconciliationReport.of(
+                manifestEntries.size(), vectorSummaries.size(), missingInVectorStore, missingInManifest, mismatched);
+        if (report.inSync()) {
+            log.info("{}", report.message());
+        } else {
+            log.warn("{}", report.message());
+        }
+        return report;
+    }
+
+    /**
+     * Forces a full re-index of every PDF in the configured directory (Story 1, Task 4),
+     * re-embedding and atomically replacing all chunks even when file checksums are unchanged,
+     * updating the manifest with the target embedding model, and verifying zero drift afterwards.
+     *
+     * @param embeddingModelOverride optional model name; defaults to {@code app.ingest.embedding-model}
+     */
+    public ReindexResult reindexDirectory(String embeddingModelOverride) {
+        long start = System.nanoTime();
+        String targetModel = (embeddingModelOverride == null || embeddingModelOverride.isBlank())
+                ? properties.embeddingModel()
+                : embeddingModelOverride.strip();
+        Path base = baseDirectory();
+        if (!Files.isDirectory(base)) {
+            throw new SourceNotFoundException("PDF directory does not exist: " + base);
+        }
+        List<Path> files;
+        try (Stream<Path> walk = Files.walk(base)) {
+            files = walk.filter(Files::isRegularFile).filter(PdfIngestionService::isPdfFileName).sorted().toList();
+        } catch (IOException e) {
+            throw new IngestionException("Could not list PDF directory " + base + ": " + e.getMessage(), e);
+        }
+        log.info("Full re-index started: {} PDF file(s) in {} with embedding model '{}'",
+                files.size(), base, targetModel);
+
+        List<IngestionResult> results = new ArrayList<>(files.size());
+        int reindexed = 0;
+        int failed = 0;
+        for (Path file : files) {
+            String relative = base.relativize(file).toString().replace('\\', '/');
+            long fileStart = System.nanoTime();
+            try {
+                IngestionResult r = ingestFileInternal(relative, true, targetModel);
+                results.add(r);
+                if (r.status() == IngestionStatus.INGESTED || r.status() == IngestionStatus.UPDATED) {
+                    reindexed++;
+                }
+            } catch (IngestionException e) {
+                log.error("Re-index of '{}' failed: {}", relative, e.getMessage());
+                results.add(IngestionResult.failed(relative, e.getMessage(), elapsedMs(fileStart)));
+                failed++;
+            } catch (RuntimeException e) {
+                log.error("Re-index of '{}' failed unexpectedly", relative, e);
+                results.add(IngestionResult.failed(relative, "Unexpected error: " + e.getMessage(), elapsedMs(fileStart)));
+                failed++;
+            }
+        }
+
+        ReconciliationReport reconciliation = reconcileManifest();
+        long duration = elapsedMs(start);
+        log.info("Full re-index finished in {} ms: {} re-indexed, {} failed, model='{}', drift={}",
+                duration, reindexed, failed, targetModel, reconciliation.driftCount());
+        return new ReindexResult(
+                base.toString(),
+                targetModel,
+                files.size(),
+                reindexed,
+                failed,
+                duration,
+                reconciliation.inSync(),
+                reconciliation.driftCount(),
+                List.copyOf(results));
+    }
+
+    private IngestionResult doIngest(String source, String docId, byte[] content, long start,
+                                     boolean forceReindex, String embeddingModelOverride) {
+        String activeModel = (embeddingModelOverride == null || embeddingModelOverride.isBlank())
+                ? properties.embeddingModel()
+                : embeddingModelOverride.strip();
         String checksum = DocumentIdentity.sha256(content);
         Optional<StoredVersion> stored = findLatestVersion(docId);
 
-        if (stored.isPresent() && stored.get().checksum().equals(checksum) && stored.get().isComplete()) {
+        if (!forceReindex && stored.isPresent() && isUpToDate(stored.get(), checksum, activeModel)) {
             StoredVersion s = stored.get();
-            log.info("Skipped '{}' (doc_id={}): unchanged, version {} with {} chunks already stored",
-                    source, docId, s.version(), s.storedChunks());
+            log.info("Skipped '{}' (doc_id={}): unchanged, version {} with {} chunks already stored (model={})",
+                    source, docId, s.version(), s.storedChunks(), activeModel);
             return skippedResult(docId, source, s.version(), checksum, s.storedChunks(), start);
         }
 
@@ -348,21 +535,28 @@ public class PdfIngestionService {
                 // Re-check inside the transaction under the advisory lock to keep updates
                 // idempotent even under concurrent requests across service instances.
                 Optional<StoredVersion> current = repository.findLatestVersion(docId);
-                if (current.isPresent() && current.get().checksum().equals(checksum) && current.get().isComplete()) {
+                if (!forceReindex && current.isPresent() && isUpToDate(current.get(), checksum, activeModel)) {
                     StoredVersion s = current.get();
                     return AtomicUpdateOutcome.skipped(s.version(), s.storedChunks());
                 }
 
-                boolean repairing = current.isPresent()
+                boolean sameModel = current.isPresent()
+                        && (current.get().embeddingModel() == null
+                                || current.get().embeddingModel().equals(activeModel));
+                boolean repairing = !forceReindex
+                        && current.isPresent()
                         && current.get().checksum().equals(checksum)
-                        && !current.get().isComplete();
+                        && !current.get().isComplete()
+                        && sameModel;
                 int targetVersion = current.map(s -> repairing ? s.version() : s.version() + 1).orElse(1);
                 if (repairing) {
                     log.warn("'{}' (doc_id={}) version {} is incomplete ({} of {} chunks), repairing atomically",
                             source, docId, targetVersion, current.get().storedChunks(), current.get().expectedChunks());
                 }
 
-                List<Document> documents = toDocuments(docId, targetVersion, source, checksum, chunks);
+                Instant ingestedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+                List<Document> documents = toDocuments(docId, targetVersion, source, checksum, chunks,
+                        activeModel, ingestedAt);
                 vectorStore.add(documents);
 
                 int removed = 0;
@@ -371,6 +565,11 @@ public class PdfIngestionService {
                     if (repairing) {
                         removed += repository.deleteExcessChunks(docId, targetVersion, documents.size());
                     }
+                }
+
+                if (manifestRepository != null) {
+                    manifestRepository.upsert(new ManifestEntry(
+                            docId, source, checksum, targetVersion, ingestedAt, activeModel, documents.size()));
                 }
 
                 return AtomicUpdateOutcome.written(targetVersion, documents.size(), removed);
@@ -396,12 +595,17 @@ public class PdfIngestionService {
         log.info("{} '{}' (doc_id={}, version={}): {} page(s), {} chunk(s), {} old chunk(s) removed, "
                         + "model={}, {} ms", status == IngestionStatus.INGESTED ? "Ingested" : "Updated",
                 source, docId, outcome.version(), pages.size(), outcome.storedChunks(), outcome.removedChunks(),
-                properties.embeddingModel(), duration);
+                activeModel, duration);
         return new IngestionResult(docId, source, status, outcome.version(), checksum, pages.size(),
                 outcome.storedChunks(), duration,
                 status == IngestionStatus.INGESTED
                         ? "Ingested " + outcome.storedChunks() + " chunks"
                         : "Updated to version " + outcome.version() + " with " + outcome.storedChunks() + " chunks");
+    }
+
+    private static boolean isUpToDate(StoredVersion stored, String checksum, String activeModel) {
+        boolean sameModel = stored.embeddingModel() == null || stored.embeddingModel().equals(activeModel);
+        return stored.checksum().equals(checksum) && stored.isComplete() && sameModel;
     }
 
     private static IngestionResult skippedResult(String docId, String source, int version, String checksum,
@@ -462,11 +666,17 @@ public class PdfIngestionService {
     }
 
     List<Document> toDocuments(String docId, int version, String source, String checksum, List<TextChunk> chunks) {
-        String ingestedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
+        return toDocuments(docId, version, source, checksum, chunks,
+                properties.embeddingModel(), Instant.now().truncatedTo(ChronoUnit.SECONDS));
+    }
+
+    List<Document> toDocuments(String docId, int version, String source, String checksum, List<TextChunk> chunks,
+                               String embeddingModel, Instant ingestedAt) {
+        String ingestedAtIso = ingestedAt.toString();
         List<Document> documents = new ArrayList<>(chunks.size());
         for (TextChunk chunk : chunks) {
             ChunkMetadata metadata = new ChunkMetadata(docId, version, source, chunk.pageStart(), chunk.pageEnd(),
-                    chunk.index(), chunks.size(), checksum, chunk.section(), properties.embeddingModel(), ingestedAt);
+                    chunk.index(), chunks.size(), checksum, chunk.section(), embeddingModel, ingestedAtIso);
             documents.add(Document.builder()
                     .id(DocumentIdentity.chunkId(docId, version, chunk.index()))
                     .text(chunk.text())

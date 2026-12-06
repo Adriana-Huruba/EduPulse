@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.time.Instant;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -30,8 +31,11 @@ import com.edupulse.ingeststatic.ingest.DeleteStatus;
 import com.edupulse.ingeststatic.ingest.DocumentStatusView;
 import com.edupulse.ingeststatic.ingest.IngestionResult;
 import com.edupulse.ingeststatic.ingest.IngestionStatus;
+import com.edupulse.ingeststatic.ingest.ManifestEntry;
 import com.edupulse.ingeststatic.ingest.OrphanCheckResult;
 import com.edupulse.ingeststatic.ingest.PdfIngestionService;
+import com.edupulse.ingeststatic.ingest.ReconciliationReport;
+import com.edupulse.ingeststatic.ingest.ReindexResult;
 
 @WebMvcTest(PdfIngestionController.class)
 @Import(GlobalExceptionHandler.class)
@@ -152,5 +156,44 @@ class PdfIngestionControllerTest {
         mockMvc.perform(get("/api/v1/ingest/search").param("q", "firewall"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$").isArray());
+    }
+
+    @Test
+    void returnsManifestReconciliationAndReindexResults() throws Exception {
+        ManifestEntry entry = new ManifestEntry(
+                "doc-1", "policy.pdf", "sha256-abc", 1, Instant.parse("2026-12-06T15:00:00Z"),
+                "nomic-embed-text", 5);
+        when(ingestionService.listManifest()).thenReturn(List.of(entry));
+        when(ingestionService.getManifestEntry("doc-1")).thenReturn(entry);
+        when(ingestionService.getManifestEntry("missing"))
+                .thenThrow(new SourceNotFoundException("Manifest entry not found"));
+        when(ingestionService.reconcileManifest())
+                .thenReturn(ReconciliationReport.of(1, 1, List.of(), List.of(), List.of()));
+        when(ingestionService.reindexDirectory("mxbai-embed-large"))
+                .thenReturn(new ReindexResult("/resources", "mxbai-embed-large", 3, 3, 0, 120, true, 0, List.of()));
+
+        mockMvc.perform(get("/api/v1/ingest/manifest"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].docId").value("doc-1"))
+                .andExpect(jsonPath("$[0].embeddingModel").value("nomic-embed-text"))
+                .andExpect(jsonPath("$[0].chunkCount").value(5));
+
+        mockMvc.perform(get("/api/v1/ingest/manifest/doc-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.checksum").value("sha256-abc"));
+
+        mockMvc.perform(get("/api/v1/ingest/manifest/missing"))
+                .andExpect(status().isNotFound());
+
+        mockMvc.perform(get("/api/v1/ingest/manifest/reconcile"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.inSync").value(true))
+                .andExpect(jsonPath("$.driftCount").value(0));
+
+        mockMvc.perform(post("/api/v1/ingest/reindex").param("embeddingModel", "mxbai-embed-large"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.embeddingModel").value("mxbai-embed-large"))
+                .andExpect(jsonPath("$.reindexed").value(3))
+                .andExpect(jsonPath("$.reconciled").value(true));
     }
 }
