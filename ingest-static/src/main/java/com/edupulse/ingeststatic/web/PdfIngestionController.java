@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.util.List;
 
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -17,8 +18,10 @@ import com.edupulse.ingeststatic.config.IngestProperties;
 import com.edupulse.ingeststatic.exception.InvalidDocumentException;
 import com.edupulse.ingeststatic.ingest.BatchIngestionResult;
 import com.edupulse.ingeststatic.ingest.ChunkView;
+import com.edupulse.ingeststatic.ingest.DeleteResult;
 import com.edupulse.ingeststatic.ingest.DocumentStatusView;
 import com.edupulse.ingeststatic.ingest.IngestionResult;
+import com.edupulse.ingeststatic.ingest.OrphanCheckResult;
 import com.edupulse.ingeststatic.ingest.PdfIngestionService;
 
 /**
@@ -73,6 +76,30 @@ public class PdfIngestionController {
     @GetMapping("/documents/{docId}/status")
     public DocumentStatusView documentStatus(@PathVariable String docId) {
         return ingestionService.getDocumentStatus(docId);
+    }
+
+    /**
+     * Deletes all chunks for {@code docId} and verifies that zero leftover or orphaned vectors
+     * remain. Deleting a non-existent {@code docId} is safe and returns {@code NOT_FOUND} status
+     * in the JSON body with a clear message.
+     */
+    @DeleteMapping("/documents/{docId}")
+    public DeleteResult deleteDocument(@PathVariable String docId) {
+        return ingestionService.deleteByDocId(docId);
+    }
+
+    /** Checks the vector store for any orphaned vectors (missing doc_id, null embedding, stale static versions). */
+    @GetMapping("/orphans")
+    public OrphanCheckResult checkOrphans() {
+        return ingestionService.checkOrphanedVectors();
+    }
+
+    /** Similarity search over stored chunks (useful for verifying deleted content is no longer returned). */
+    @GetMapping("/search")
+    public List<ChunkView> search(
+            @RequestParam("q") String query,
+            @RequestParam(name = "topK", defaultValue = "5") int topK) {
+        return ingestionService.searchChunks(query, topK);
     }
 
     /** Returns a random sample of stored chunks (default 20) for manual quality verification. */

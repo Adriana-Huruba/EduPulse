@@ -103,9 +103,40 @@ public class ChunkRepository {
                 docId, version, expectedChunks);
     }
 
+    /** Removes every chunk belonging to {@code docId}. Returns the number of rows deleted. */
+    public int deleteByDocId(String docId) {
+        return jdbc.update("DELETE FROM " + table + " WHERE metadata->>'doc_id' = ?", docId);
+    }
+
+    /**
+     * Checks the {@code vector_store} table for orphaned vectors:
+     * rows without a valid {@code doc_id}, rows with a {@code NULL} embedding, or stale
+     * older-version chunks belonging to static documents (rows without {@code is_latest}).
+     */
+    public OrphanCheckResult checkOrphanedVectors() {
+        long missingDocId = queryCount("SELECT COUNT(*) FROM " + table
+                + " WHERE metadata IS NULL OR metadata->>'doc_id' IS NULL OR btrim(metadata->>'doc_id') = ''");
+        long missingEmbedding = queryCount("SELECT COUNT(*) FROM " + table + " WHERE embedding IS NULL");
+        long staleStaticVersions = queryCount("SELECT COUNT(*) FROM " + table + " v "
+                + "WHERE v.metadata->>'doc_id' IS NOT NULL AND btrim(v.metadata->>'doc_id') <> '' "
+                + "AND v.metadata->>'is_latest' IS NULL "
+                + "AND v.metadata->>'version' ~ '^[0-9]+$' "
+                + "AND (v.metadata->>'version')::int < ("
+                + "SELECT MAX((v2.metadata->>'version')::int) FROM " + table + " v2 "
+                + "WHERE v2.metadata->>'doc_id' = v.metadata->>'doc_id' "
+                + "AND v2.metadata->>'is_latest' IS NULL "
+                + "AND v2.metadata->>'version' ~ '^[0-9]+$')");
+        return OrphanCheckResult.of(missingDocId, missingEmbedding, staleStaticVersions);
+    }
+
     public long countByDocId(String docId) {
         Long count = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM " + table + " WHERE metadata->>'doc_id' = ?", Long.class, docId);
+        return count == null ? 0 : count;
+    }
+
+    private long queryCount(String sql) {
+        Long count = jdbc.queryForObject(sql, Long.class);
         return count == null ? 0 : count;
     }
 
