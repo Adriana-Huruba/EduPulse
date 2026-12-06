@@ -3,6 +3,7 @@ package com.edupulse.ingeststatic.web;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -24,9 +25,12 @@ import com.edupulse.ingeststatic.exception.DocumentParsingException;
 import com.edupulse.ingeststatic.exception.InvalidDocumentException;
 import com.edupulse.ingeststatic.exception.SourceNotFoundException;
 import com.edupulse.ingeststatic.exception.StorageException;
+import com.edupulse.ingeststatic.ingest.DeleteResult;
+import com.edupulse.ingeststatic.ingest.DeleteStatus;
 import com.edupulse.ingeststatic.ingest.DocumentStatusView;
 import com.edupulse.ingeststatic.ingest.IngestionResult;
 import com.edupulse.ingeststatic.ingest.IngestionStatus;
+import com.edupulse.ingeststatic.ingest.OrphanCheckResult;
 import com.edupulse.ingeststatic.ingest.PdfIngestionService;
 
 @WebMvcTest(PdfIngestionController.class)
@@ -113,5 +117,40 @@ class PdfIngestionControllerTest {
 
         mockMvc.perform(get("/api/v1/ingest/documents/missing/status"))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void deletesExistingAndNonExistentDocumentsAndChecksOrphans() throws Exception {
+        when(ingestionService.deleteByDocId("doc-1"))
+                .thenReturn(new DeleteResult("doc-1", DeleteStatus.DELETED, 4, 0, 0, 12,
+                        "Deleted 4 chunk(s) for doc_id=doc-1; orphan check reported 0 leftover vector(s)"));
+        when(ingestionService.deleteByDocId("missing"))
+                .thenReturn(new DeleteResult("missing", DeleteStatus.NOT_FOUND, 0, 0, 0, 3,
+                        "Document 'missing' was not found in the vector store; nothing deleted"));
+        when(ingestionService.checkOrphanedVectors())
+                .thenReturn(OrphanCheckResult.of(0, 0, 0));
+        when(ingestionService.searchChunks("firewall", 5)).thenReturn(List.of());
+
+        mockMvc.perform(delete("/api/v1/ingest/documents/doc-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("DELETED"))
+                .andExpect(jsonPath("$.deletedChunks").value(4))
+                .andExpect(jsonPath("$.remainingChunks").value(0))
+                .andExpect(jsonPath("$.orphanedVectors").value(0));
+
+        mockMvc.perform(delete("/api/v1/ingest/documents/missing"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("NOT_FOUND"))
+                .andExpect(jsonPath("$.deletedChunks").value(0))
+                .andExpect(jsonPath("$.message").value("Document 'missing' was not found in the vector store; nothing deleted"));
+
+        mockMvc.perform(get("/api/v1/ingest/orphans"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.clean").value(true))
+                .andExpect(jsonPath("$.totalOrphans").value(0));
+
+        mockMvc.perform(get("/api/v1/ingest/search").param("q", "firewall"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$").isArray());
     }
 }

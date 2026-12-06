@@ -19,6 +19,7 @@ import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.document.Document;
+import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
@@ -213,6 +214,112 @@ public class PdfIngestionService {
         return DocumentStatusView.of(docId, stored);
     }
 
+    /**
+     * Deletes every chunk belonging to {@code docId} inside a single database transaction and
+     * verifies that zero leftover chunks or orphaned vectors remain (Story 1, Task 3).
+     *
+     * <p>Deleting a non-existent {@code docId} is safe and returns {@link DeleteStatus#NOT_FOUND}
+     * with a clear message instead of failing.
+     */
+    public DeleteResult deleteByDocId(String docId) {
+        if (docId == null || docId.isBlank()) {
+            throw new InvalidDocumentException("A non-blank 'docId' is required");
+        }
+        String targetDocId = docId.strip();
+        long start = System.nanoTime();
+        synchronized (documentLocks.computeIfAbsent(targetDocId, k -> new Object())) {
+            AtomicDeleteOutcome outcome;
+            try {
+                outcome = transactionOperations.execute(txStatus -> {
+                    repository.lockDocument(targetDocId);
+                    int deleted = repository.deleteByDocId(targetDocId);
+                    long remaining = repository.countByDocId(targetDocId);
+                    if (remaining > 0) {
+                        throw new IllegalStateException("Delete verification failed: " + remaining
+                                + " leftover chunk(s) remain for doc_id=" + targetDocId);
+                    }
+                    OrphanCheckResult orphans = repository.checkOrphanedVectors();
+                    return new AtomicDeleteOutcome(deleted, remaining, orphans);
+                });
+            } catch (RuntimeException e) {
+                log.error("Delete of doc_id={} failed and was rolled back: {}", targetDocId, rootCauseMessage(e));
+                throw new StorageException("Could not delete chunks for doc_id '" + targetDocId + "': "
+                        + rootCauseMessage(e), e);
+            }
+
+            if (outcome == null) {
+                throw new StorageException("Delete transaction completed without an outcome for doc_id '"
+                        + targetDocId + "'", null);
+            }
+            long duration = elapsedMs(start);
+            long orphanCount = outcome.orphans() == null ? 0 : outcome.orphans().totalOrphans();
+            if (outcome.orphans() != null && !outcome.orphans().clean()) {
+                log.warn("Post-delete orphan check for doc_id={} reported issues: {}",
+                        targetDocId, outcome.orphans().message());
+            }
+
+            if (outcome.deletedChunks() == 0) {
+                log.info("Delete requested for non-existent doc_id={}: nothing removed (orphaned vectors={}, {} ms)",
+                        targetDocId, orphanCount, duration);
+                return new DeleteResult(
+                        targetDocId,
+                        DeleteStatus.NOT_FOUND,
+                        0,
+                        outcome.remainingChunks(),
+                        orphanCount,
+                        duration,
+                        "Document '" + targetDocId + "' was not found in the vector store; nothing deleted");
+            }
+
+            log.info("Deleted doc_id={}: {} chunk(s) removed, {} remaining, {} orphaned vector(s), {} ms",
+                    targetDocId, outcome.deletedChunks(), outcome.remainingChunks(), orphanCount, duration);
+            return new DeleteResult(
+                    targetDocId,
+                    DeleteStatus.DELETED,
+                    outcome.deletedChunks(),
+                    outcome.remainingChunks(),
+                    orphanCount,
+                    duration,
+                    "Deleted " + outcome.deletedChunks() + " chunk(s) for doc_id=" + targetDocId
+                            + "; orphan check reported " + orphanCount + " leftover vector(s)");
+        }
+    }
+
+    /** Runs an orphan check across {@code vector_store} and reports any leftover vectors. */
+    public OrphanCheckResult checkOrphanedVectors() {
+        try {
+            OrphanCheckResult result = repository.checkOrphanedVectors();
+            if (result.clean()) {
+                log.info("{}", result.message());
+            } else {
+                log.warn("{}", result.message());
+            }
+            return result;
+        } catch (DataAccessException e) {
+            throw new StorageException("Could not run orphan vector check: " + rootCauseMessage(e), e);
+        }
+    }
+
+    /** Runs a similarity search against the vector store to verify retrieval of stored (or deleted) content. */
+    public List<ChunkView> searchChunks(String query, int topK) {
+        if (query == null || query.isBlank()) {
+            throw new InvalidDocumentException("A non-blank 'q' query parameter is required");
+        }
+        if (topK < 1 || topK > 50) {
+            throw new InvalidDocumentException("topK must be between 1 and 50, got " + topK);
+        }
+        try {
+            List<Document> matches = vectorStore.similaritySearch(
+                    SearchRequest.builder().query(query.strip()).topK(topK).build());
+            if (matches == null || matches.isEmpty()) {
+                return List.of();
+            }
+            return matches.stream().map(PdfIngestionService::toChunkView).toList();
+        } catch (RuntimeException e) {
+            throw new StorageException("Vector similarity search failed: " + rootCauseMessage(e), e);
+        }
+    }
+
     private IngestionResult doIngest(String source, String docId, byte[] content, long start) {
         String checksum = DocumentIdentity.sha256(content);
         Optional<StoredVersion> stored = findLatestVersion(docId);
@@ -313,6 +420,45 @@ public class PdfIngestionService {
         static AtomicUpdateOutcome written(int version, int storedChunks, int removedChunks) {
             return new AtomicUpdateOutcome(false, version, storedChunks, removedChunks);
         }
+    }
+
+    private record AtomicDeleteOutcome(int deletedChunks, long remainingChunks, OrphanCheckResult orphans) {
+    }
+
+    private static ChunkView toChunkView(Document doc) {
+        var meta = doc.getMetadata();
+        String text = doc.getText();
+        return new ChunkView(
+                doc.getId(),
+                metadataString(meta.get(ChunkMetadata.DOC_ID)),
+                metadataInt(meta.get(ChunkMetadata.VERSION)),
+                metadataString(meta.get(ChunkMetadata.SOURCE)),
+                metadataInt(meta.get(ChunkMetadata.PAGE)),
+                metadataInt(meta.get(ChunkMetadata.PAGE_END)),
+                metadataInt(meta.get(ChunkMetadata.CHUNK_INDEX)),
+                metadataString(meta.get(ChunkMetadata.SECTION)),
+                metadataString(meta.get(ChunkMetadata.CHECKSUM)),
+                metadataString(meta.get(ChunkMetadata.EMBEDDING_MODEL)),
+                text == null ? 0 : text.length(),
+                text);
+    }
+
+    private static String metadataString(Object value) {
+        return value == null ? null : value.toString();
+    }
+
+    private static Integer metadataInt(Object value) {
+        if (value instanceof Number n) {
+            return n.intValue();
+        }
+        if (value instanceof String s) {
+            try {
+                return Integer.valueOf(s);
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 
     List<Document> toDocuments(String docId, int version, String source, String checksum, List<TextChunk> chunks) {
