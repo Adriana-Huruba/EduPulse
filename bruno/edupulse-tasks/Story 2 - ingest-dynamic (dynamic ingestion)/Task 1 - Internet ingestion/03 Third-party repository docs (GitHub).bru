@@ -1,0 +1,31 @@
+meta {
+  name: Third-party repository docs (GitHub)
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{gateway}}/ingest-dynamic/ingest/urls
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "sources": [
+      {
+        "url": "https://github.com/psf/requests",
+        "type": "GITHUB_REPO"
+      }
+    ]
+  }
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("No failure", () => expect(res.getBody().failed).to.eql(0));
+}
+
+docs {
+  If APP_INGEST_ALLOWED_DOMAINS is set, it must include api.github.com and raw.githubusercontent.com.
+}

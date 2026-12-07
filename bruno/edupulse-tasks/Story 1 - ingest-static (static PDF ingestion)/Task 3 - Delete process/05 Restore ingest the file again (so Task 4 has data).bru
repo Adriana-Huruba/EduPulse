@@ -1,0 +1,20 @@
+meta {
+  name: Restore: ingest the file again (so Task 4 has data)
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{gateway}}/ingest-static/api/v1/ingest/file?path={{staticPdf}}
+  body: none
+  auth: none
+}
+
+params:query {
+  path: {{staticPdf}}
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  bru.setVar("staticDocId", res.getBody().docId);
+}

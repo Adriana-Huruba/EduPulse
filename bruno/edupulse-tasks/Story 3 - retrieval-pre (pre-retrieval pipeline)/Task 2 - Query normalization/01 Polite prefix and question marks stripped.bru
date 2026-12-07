@@ -1,0 +1,21 @@
+meta {
+  name: Polite prefix and question marks stripped
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{gateway}}/retrieval-pre/search?q=Please%2C%20access%20control%3F%3F&expand=false
+  body: none
+  auth: none
+}
+
+params:query {
+  q: Please, access control??
+  expand: false
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("normalized", () => expect(res.getBody().normalizedQuery).to.eql("access control"));
+}

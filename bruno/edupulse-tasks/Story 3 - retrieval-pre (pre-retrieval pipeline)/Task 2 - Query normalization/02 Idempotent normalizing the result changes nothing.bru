@@ -1,0 +1,21 @@
+meta {
+  name: Idempotent: normalizing the result changes nothing
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{gateway}}/retrieval-pre/search?q=access%20control&expand=false
+  body: none
+  auth: none
+}
+
+params:query {
+  q: access control
+  expand: false
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("unchanged", () => expect(res.getBody().normalizedQuery).to.eql("access control"));
+}

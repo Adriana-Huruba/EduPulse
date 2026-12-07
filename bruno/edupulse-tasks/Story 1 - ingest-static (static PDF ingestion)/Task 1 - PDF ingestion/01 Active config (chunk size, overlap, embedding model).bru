@@ -1,0 +1,16 @@
+meta {
+  name: Active config (chunk size, overlap, embedding model)
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{gateway}}/ingest-static/api/v1/ingest/config
+  body: none
+  auth: none
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("Config is exposed", () => expect(Object.keys(res.getBody()).length).to.be.above(0));
+}

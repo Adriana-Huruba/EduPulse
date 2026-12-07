@@ -1,0 +1,14 @@
+vars:pre-request {
+  gateway: http://localhost:8080
+  question: access control
+  candidatesJson: []
+}
+
+docs {
+  One pass through the whole app, in order, through the API gateway (port 8080):
+  ingest (static PDFs + a web page) -> pre-retrieval search -> rerank of those candidates -> grounded answer.
+
+  Setup: docker compose up --build -d, wait about 30 s for the gateway to learn the routes, put the PDFs in ./resources, then run the requests top to bottom (Runner).
+  Query expansion and text generation need Ollama; without it they fall back or are refused, as designed.
+  Change the collection variable "question" to ask something else.
+}

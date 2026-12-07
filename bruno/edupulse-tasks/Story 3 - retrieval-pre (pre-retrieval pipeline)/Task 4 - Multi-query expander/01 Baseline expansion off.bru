@@ -1,0 +1,20 @@
+meta {
+  name: Baseline: expansion off
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{gateway}}/retrieval-pre/search?q=how%20do%20we%20protect%20data%20at%20rest&expand=false
+  body: none
+  auth: none
+}
+
+params:query {
+  q: how do we protect data at rest
+  expand: false
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+}

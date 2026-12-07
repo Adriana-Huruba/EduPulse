@@ -1,0 +1,23 @@
+meta {
+  name: Source URL and fetch date are stored (search hit)
+  type: http
+  seq: 4
+}
+
+get {
+  url: {{gateway}}/ingest-dynamic/documents/search?q=example%20domain&topK=3
+  body: none
+  auth: none
+}
+
+params:query {
+  q: example domain
+  topK: 3
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  const j = res.getBody();
+  test("Hits carry sourceUrl and validFrom", () => expect(j.length > 0 && j.every(h => h.sourceUrl && h.validFrom)).to.eql(true));
+  if (j.length) { bru.setVar("dynamicDocId", j[0].docId); }
+}

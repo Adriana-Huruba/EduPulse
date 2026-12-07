@@ -1,0 +1,8 @@
+meta {
+  name: Task 4 - Evaluation harness (command, no endpoint)
+  seq: 4
+}
+
+docs {
+  One command runs it: retrieval-post\scripts\run-eval.ps1 (or run-eval.sh). It uses eval/golden-set.json (36 questions), prints recall@k, MRR and a faithfulness check, and writes eval/reports/baseline-report.*. CI runs the regression gate on every pull request to main.
+}

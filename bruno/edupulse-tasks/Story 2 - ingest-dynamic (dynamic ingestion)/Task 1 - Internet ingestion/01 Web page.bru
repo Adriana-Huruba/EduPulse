@@ -1,0 +1,26 @@
+meta {
+  name: Web page
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{gateway}}/ingest-dynamic/ingest/urls
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "sources": [
+      {
+        "url": "https://example.com/"
+      }
+    ]
+  }
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("No failure", () => expect(res.getBody().failed).to.eql(0));
+}

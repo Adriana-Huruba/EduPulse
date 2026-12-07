@@ -1,0 +1,25 @@
+meta {
+  name: No relevant context: "I don't know"
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{gateway}}/retrieval-post/api/v1/retrieval/ground
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "query": "Who won the 1998 football world cup?",
+    "blocks": [],
+    "similarityThreshold": 0.5,
+    "generate": false
+  }
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("refused", () => expect(JSON.stringify(res.getBody()).toLowerCase()).to.include("know"));
+}

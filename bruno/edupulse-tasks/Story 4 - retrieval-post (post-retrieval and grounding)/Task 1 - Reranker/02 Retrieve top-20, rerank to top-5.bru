@@ -1,0 +1,26 @@
+meta {
+  name: Retrieve top-20, rerank to top-5
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{gateway}}/retrieval-post/api/v1/retrieval/retrieve
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "query": "How quickly must a personal data breach be reported?",
+    "topN": 20,
+    "topK": 5,
+    "rerank": true
+  }
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  const j = res.getBody();
+  test("<= 5 returned, latency measured", () => { expect(j.chunks.length).to.be.at.most(5); expect(j.rerankLatencyMs).to.be.a("number"); });
+}

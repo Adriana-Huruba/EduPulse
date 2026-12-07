@@ -1,0 +1,17 @@
+meta {
+  name: Ingest the whole sample set (./resources)
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{gateway}}/ingest-static/api/v1/ingest/directory
+  body: none
+  auth: none
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  const j = res.getBody();
+  test("Per-file results", () => expect(j.results).to.be.an("array").that.is.not.empty);
+}

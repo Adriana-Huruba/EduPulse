@@ -1,0 +1,8 @@
+meta {
+  name: Task 4 - Multi-query expander
+  seq: 4
+}
+
+docs {
+  Criteria: configurable number of variants fused; added latency capped; falls back to the original query on failure/timeout; recall with and without expansion. Needs Ollama; on a CPU-only machine raise APP_QUERY_EXPANSION_MAX_ADDED_LATENCY or it falls back (by design).
+}

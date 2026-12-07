@@ -1,0 +1,27 @@
+meta {
+  name: 3. Pre-retrieval search (retrieval-pre)
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{gateway}}/retrieval-pre/search/candidates?q={{question}}&expand=false
+  body: none
+  auth: none
+}
+
+params:query {
+  q: {{question}}
+  expand: false
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  const j = res.getBody();
+  test("Found candidates (is anything ingested?)", () => expect(j.candidates).to.be.an("array").that.is.not.empty);
+  bru.setVar("candidatesJson", JSON.stringify(j.candidates));
+}
+
+docs {
+  Normalizes the question, expands acronyms and runs the full-text search. The candidates are saved for the next step. expand=false keeps it fast; set it to true to also use LLM query variants.
+}

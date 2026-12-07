@@ -1,0 +1,28 @@
+meta {
+  name: Retrieve, rerank and stitch from the database
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{gateway}}/retrieval-post/api/v1/retrieval/retrieve-and-stitch
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "query": "How quickly must a personal data breach be reported?",
+    "topN": 20,
+    "topK": 5,
+    "rerank": true,
+    "windowBefore": 1,
+    "windowAfter": 1,
+    "tokenBudget": 2000
+  }
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("rerank and stitch parts", () => { const j = res.getBody(); expect(j).to.have.property("rerank"); expect(j).to.have.property("stitch"); });
+}

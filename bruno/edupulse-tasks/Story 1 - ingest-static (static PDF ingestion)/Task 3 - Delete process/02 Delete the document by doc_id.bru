@@ -1,0 +1,16 @@
+meta {
+  name: Delete the document by doc_id
+  type: http
+  seq: 2
+}
+
+delete {
+  url: {{gateway}}/ingest-static/api/v1/ingest/documents/{{staticDocId}}
+  body: none
+  auth: none
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("Deleted", () => expect(res.getBody().status).to.eql("DELETED"));
+}

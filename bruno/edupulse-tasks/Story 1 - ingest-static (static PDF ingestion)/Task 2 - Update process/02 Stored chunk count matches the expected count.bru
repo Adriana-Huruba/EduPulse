@@ -1,0 +1,17 @@
+meta {
+  name: Stored chunk count matches the expected count
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{gateway}}/ingest-static/api/v1/ingest/documents/{{staticDocId}}/status
+  body: none
+  auth: none
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  const j = res.getBody();
+  test("complete (stored == expected)", () => { expect(j.complete).to.eql(true); expect(j.storedChunks).to.eql(j.expectedChunks); });
+}

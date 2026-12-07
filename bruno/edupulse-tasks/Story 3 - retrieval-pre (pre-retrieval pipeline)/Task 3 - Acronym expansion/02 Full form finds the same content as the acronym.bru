@@ -1,0 +1,21 @@
+meta {
+  name: Full form finds the same content as the acronym
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{gateway}}/retrieval-pre/search?q=multi-factor%20authentication&expand=false
+  body: none
+  auth: none
+}
+
+params:query {
+  q: multi-factor authentication
+  expand: false
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("results found", () => expect(res.getBody().results).to.be.an("array").that.is.not.empty);
+}

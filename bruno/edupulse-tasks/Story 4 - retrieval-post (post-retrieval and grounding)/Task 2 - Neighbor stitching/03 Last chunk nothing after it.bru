@@ -1,0 +1,73 @@
+meta {
+  name: Last chunk: nothing after it
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{gateway}}/retrieval-post/api/v1/retrieval/stitch
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "anchors": [
+      {
+        "id": "a2",
+        "content": "Encryption at rest uses AES-256-GCM with 256-bit keys. Keys rotate every year and are stored in the vault.",
+        "docId": "doc-b",
+        "version": 1,
+        "source": "database.pdf",
+        "page": 3,
+        "chunkIndex": 2
+      }
+    ],
+    "neighborPool": [
+      {
+        "id": "p0",
+        "content": "Section 1. Scope of the database policy. All databases are covered by this policy.",
+        "docId": "doc-b",
+        "version": 1,
+        "source": "database.pdf",
+        "page": 3,
+        "chunkIndex": 0
+      },
+      {
+        "id": "p1",
+        "content": "All databases are covered by this policy. Encryption at rest uses AES-256-GCM with 256-bit keys.",
+        "docId": "doc-b",
+        "version": 1,
+        "source": "database.pdf",
+        "page": 3,
+        "chunkIndex": 1
+      },
+      {
+        "id": "p2",
+        "content": "Encryption at rest uses AES-256-GCM with 256-bit keys. Keys rotate every year and are stored in the vault.",
+        "docId": "doc-b",
+        "version": 1,
+        "source": "database.pdf",
+        "page": 3,
+        "chunkIndex": 2
+      },
+      {
+        "id": "x2",
+        "content": "Another document that must never be merged in.",
+        "docId": "doc-z",
+        "version": 1,
+        "source": "other.pdf",
+        "page": 1,
+        "chunkIndex": 1
+      }
+    ],
+    "windowBefore": 1,
+    "windowAfter": 1,
+    "tokenBudget": 500
+  }
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("ends at 2", () => expect(res.getBody().blocks[0].endChunkIndex).to.eql(2));
+}

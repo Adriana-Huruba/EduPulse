@@ -1,0 +1,28 @@
+meta {
+  name: Rerank the candidates from retrieval-pre (pipeline handoff)
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{gateway}}/retrieval-post/api/v1/retrieval/rerank
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:text {
+  { "query": "{{question}}", "topK": 3, "candidates": {{candidatesJson}} }
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("<= 3 chunks", () => expect(res.getBody().chunks.length).to.be.at.most(3));
+}
+
+docs {
+  Run "Handoff: candidates for the reranker" in Story 3 Task 4 first.
+}

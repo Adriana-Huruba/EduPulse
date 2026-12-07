@@ -1,0 +1,29 @@
+meta {
+  name: Same event again: deduplicated
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{gateway}}/ingest-dynamic/webhooks/vendor
+  body: text
+  auth: none
+}
+
+headers {
+  X-Signature: sha256={{webhookSignature}}
+  Content-Type: application/json
+}
+
+body:text {
+  {{webhookBody}}
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("duplicate", () => expect(res.getBody().status).to.eql("duplicate"));
+}
+
+docs {
+  Re-sends the identical signed body from the previous request.
+}

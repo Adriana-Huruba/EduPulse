@@ -1,0 +1,22 @@
+meta {
+  name: Explicit version=1 returns that version (older content)
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{gateway}}/ingest-dynamic/documents/search?q=example%20domain&docId={{dynamicDocId}}&version=1
+  body: none
+  auth: none
+}
+
+params:query {
+  q: example domain
+  docId: {{dynamicDocId}}
+  version: 1
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("All hits are version 1", () => expect(res.getBody().every(h => h.version === 1)).to.eql(true));
+}

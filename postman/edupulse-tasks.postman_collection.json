@@ -1,0 +1,2368 @@
+{
+  "info": {
+    "name": "EduPulse - endpoints by story and task",
+    "description": "Every endpoint needed to demonstrate each task of Epic 1, grouped as in the assignment: Story > Task. All requests go through the API gateway (port 8080).\n\nSetup: docker compose up --build -d; wait about 30 s for the gateway to learn the routes; put the sample PDFs in ./resources; run the stories in order (1 to 4).\nVariables: gateway, question, staticPdf. staticDocId, dynamicDocId and candidatesJson are filled by earlier requests.\nwebhookSecret is empty on purpose: set it locally to the VENDOR_WEBHOOK_SECRET from .env (never commit it). Query expansion and answer generation need Ollama.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "gateway",
+      "value": "http://localhost:8080"
+    },
+    {
+      "key": "question",
+      "value": "access control"
+    },
+    {
+      "key": "staticPdf",
+      "value": "cybersecurity-policy-iso27001.pdf"
+    },
+    {
+      "key": "staticDocId",
+      "value": ""
+    },
+    {
+      "key": "dynamicDocId",
+      "value": ""
+    },
+    {
+      "key": "candidatesJson",
+      "value": "[]"
+    },
+    {
+      "key": "webhookSecret",
+      "value": ""
+    },
+    {
+      "key": "webhookBody",
+      "value": ""
+    },
+    {
+      "key": "webhookSignature",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "Story 1 - ingest-static (static PDF ingestion)",
+      "description": "Put the sample PDFs (one with tables, one multi-column) in ./resources. Tasks run in order; Task 3 ends by restoring the deleted file so Task 4 has data.",
+      "item": [
+        {
+          "name": "Task 1 - PDF ingestion",
+          "description": "Criteria: sample set ingested end to end; full metadata schema on every chunk; chunk size/overlap/model configurable; re-run creates no duplicates; 20 random chunks to check for garbled text.",
+          "item": [
+            {
+              "name": "Active config (chunk size, overlap, embedding model)",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-static/api/v1/ingest/config",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-static",
+                    "api",
+                    "v1",
+                    "ingest",
+                    "config"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Config is exposed\", () => pm.expect(Object.keys(pm.response.json()).length).to.be.above(0));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Ingest the whole sample set (./resources)",
+              "request": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-static/api/v1/ingest/directory",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-static",
+                    "api",
+                    "v1",
+                    "ingest",
+                    "directory"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "const j = pm.response.json();",
+                      "pm.test(\"Per-file results\", () => pm.expect(j.results).to.be.an(\"array\").that.is.not.empty);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Ingest one file (saves staticDocId)",
+              "request": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-static/api/v1/ingest/file?path={{staticPdf}}",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-static",
+                    "api",
+                    "v1",
+                    "ingest",
+                    "file"
+                  ],
+                  "query": [
+                    {
+                      "key": "path",
+                      "value": "{{staticPdf}}"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "const j = pm.response.json();",
+                      "pm.test(\"docId and checksum returned\", () => { pm.expect(j.docId).to.be.a(\"string\"); pm.expect(j.checksum).to.be.a(\"string\"); });",
+                      "pm.collectionVariables.set(\"staticDocId\", j.docId);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Upload a PDF (multipart)",
+              "request": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-static/api/v1/ingest/upload",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-static",
+                    "api",
+                    "v1",
+                    "ingest",
+                    "upload"
+                  ]
+                },
+                "description": "Uses resources/zero-trust-architecture-twocolumn.pdf relative to the working directory. In Postman set Settings > Working directory to the repository root (newman: --working-dir .).",
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "file",
+                      "type": "file",
+                      "src": "resources/zero-trust-architecture-twocolumn.pdf"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Has docId\", () => pm.expect(pm.response.json().docId).to.be.a(\"string\"));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Every chunk carries the metadata schema",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-static/api/v1/ingest/documents/{{staticDocId}}/chunks",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-static",
+                    "api",
+                    "v1",
+                    "ingest",
+                    "documents",
+                    "{{staticDocId}}",
+                    "chunks"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "const c = pm.response.json();",
+                      "pm.test(\"Chunks exist\", () => pm.expect(c).to.be.an(\"array\").that.is.not.empty);",
+                      "pm.test(\"doc_id, version, source, page, chunk_index, checksum on every chunk\", () => pm.expect(c.every(x => x.docId && x.version != null && x.source && x.page != null && x.chunkIndex != null && x.checksum)).to.eql(true));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Re-run the same file: no duplicates (SKIPPED_UNCHANGED)",
+              "request": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-static/api/v1/ingest/file?path={{staticPdf}}",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-static",
+                    "api",
+                    "v1",
+                    "ingest",
+                    "file"
+                  ],
+                  "query": [
+                    {
+                      "key": "path",
+                      "value": "{{staticPdf}}"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Skipped\", () => pm.expect(pm.response.json().status).to.eql(\"SKIPPED_UNCHANGED\"));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "20 random chunks for the manual quality check",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-static/api/v1/ingest/chunks/sample?size=20",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-static",
+                    "api",
+                    "v1",
+                    "ingest",
+                    "chunks",
+                    "sample"
+                  ],
+                  "query": [
+                    {
+                      "key": "size",
+                      "value": "20"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Up to 20 chunks\", () => pm.expect(pm.response.json().length).to.be.within(1, 20));"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Task 2 - Update process",
+          "description": "Criteria: changed file detected by checksum, unchanged skipped; atomic replacement; chunk count after update matches expectation. To see UPDATED, replace the PDF in ./resources with different content (same filename) and send \"Ingest one file\" again.",
+          "item": [
+            {
+              "name": "Unchanged file is skipped",
+              "request": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-static/api/v1/ingest/file?path={{staticPdf}}",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-static",
+                    "api",
+                    "v1",
+                    "ingest",
+                    "file"
+                  ],
+                  "query": [
+                    {
+                      "key": "path",
+                      "value": "{{staticPdf}}"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"SKIPPED_UNCHANGED or UPDATED\", () => pm.expect([\"SKIPPED_UNCHANGED\", \"UPDATED\"]).to.include(pm.response.json().status));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Stored chunk count matches the expected count",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-static/api/v1/ingest/documents/{{staticDocId}}/status",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-static",
+                    "api",
+                    "v1",
+                    "ingest",
+                    "documents",
+                    "{{staticDocId}}",
+                    "status"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "const j = pm.response.json();",
+                      "pm.test(\"complete (stored == expected)\", () => { pm.expect(j.complete).to.eql(true); pm.expect(j.storedChunks).to.eql(j.expectedChunks); });"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Task 3 - Delete process",
+          "description": "Criteria: delete by doc_id removes all chunks; the content is no longer returned; orphan check reports zero; deleting a missing document is safe.",
+          "item": [
+            {
+              "name": "Search before delete (content is found)",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-static/api/v1/ingest/search?q=access control policy documents&topK=5",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-static",
+                    "api",
+                    "v1",
+                    "ingest",
+                    "search"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "access control policy documents"
+                    },
+                    {
+                      "key": "topK",
+                      "value": "5"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Delete the document by doc_id",
+              "request": {
+                "method": "DELETE",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-static/api/v1/ingest/documents/{{staticDocId}}",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-static",
+                    "api",
+                    "v1",
+                    "ingest",
+                    "documents",
+                    "{{staticDocId}}"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Deleted\", () => pm.expect(pm.response.json().status).to.eql(\"DELETED\"));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Search after delete: the deleted content is no longer returned",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-static/api/v1/ingest/search?q=access control policy documents&topK=5",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-static",
+                    "api",
+                    "v1",
+                    "ingest",
+                    "search"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "access control policy documents"
+                    },
+                    {
+                      "key": "topK",
+                      "value": "5"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Deleted document not in results\", () => pm.expect(pm.response.json().every(c => c.docId !== pm.collectionVariables.get(\"staticDocId\"))).to.eql(true));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Orphan check reports zero",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-static/api/v1/ingest/orphans",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-static",
+                    "api",
+                    "v1",
+                    "ingest",
+                    "orphans"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Clean\", () => pm.expect(pm.response.json().totalOrphans).to.eql(0));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Restore: ingest the file again (so Task 4 has data)",
+              "request": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-static/api/v1/ingest/file?path={{staticPdf}}",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-static",
+                    "api",
+                    "v1",
+                    "ingest",
+                    "file"
+                  ],
+                  "query": [
+                    {
+                      "key": "path",
+                      "value": "{{staticPdf}}"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.collectionVariables.set(\"staticDocId\", pm.response.json().docId);"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Task 4 - Manifest and re-index",
+          "description": "Criteria: manifest records doc_id, checksum, version, timestamp, embedding model, chunk count; reconciliation shows zero drift; full re-index with a different embedding model works.",
+          "item": [
+            {
+              "name": "Manifest list",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-static/api/v1/ingest/manifest",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-static",
+                    "api",
+                    "v1",
+                    "ingest",
+                    "manifest"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Entries exist\", () => pm.expect(pm.response.json()).to.be.an(\"array\").that.is.not.empty);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Manifest entry for one document",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-static/api/v1/ingest/manifest/{{staticDocId}}",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-static",
+                    "api",
+                    "v1",
+                    "ingest",
+                    "manifest",
+                    "{{staticDocId}}"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"Matches docId\", () => pm.expect(pm.response.json().docId).to.eql(pm.collectionVariables.get(\"staticDocId\")));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Reconcile manifest vs vector store (zero drift)",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-static/api/v1/ingest/manifest/reconcile",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-static",
+                    "api",
+                    "v1",
+                    "ingest",
+                    "manifest",
+                    "reconcile"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"In sync\", () => { const j = pm.response.json(); pm.expect(j.driftCount).to.eql(0); pm.expect(j.inSync).to.eql(true); });"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Full re-index (add ?embeddingModel=... to switch models)",
+              "request": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-static/api/v1/ingest/reindex?embeddingModel=",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-static",
+                    "api",
+                    "v1",
+                    "ingest",
+                    "reindex"
+                  ],
+                  "query": [
+                    {
+                      "key": "embeddingModel",
+                      "value": "",
+                      "disabled": true
+                    }
+                  ]
+                },
+                "description": "Without the parameter the active model is used. A different model needs matching EMBEDDING_DIMENSIONS in .env and an empty vector_store (see README)."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Story 2 - ingest-dynamic (dynamic ingestion)",
+      "description": "The folder watcher (Task 3) has no endpoint: it polls ./incoming. Add, edit or delete a file there and watch the logs / search results.",
+      "item": [
+        {
+          "name": "Task 1 - Internet ingestion",
+          "description": "Criteria: a web page, a remote PDF and a third-party repository ingested; boilerplate removed; source URL and fetch date stored; one failed source does not stop the batch.",
+          "item": [
+            {
+              "name": "Web page",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{gateway}}/ingest-dynamic/ingest/urls",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-dynamic",
+                    "ingest",
+                    "urls"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"sources\": [\n    {\n      \"url\": \"https://example.com/\"\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"No failure\", () => pm.expect(pm.response.json().failed).to.eql(0));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Remote PDF",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{gateway}}/ingest-dynamic/ingest/urls",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-dynamic",
+                    "ingest",
+                    "urls"
+                  ]
+                },
+                "description": "Any public HTTPS PDF works; replace the URL if this one is unavailable.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"sources\": [\n    {\n      \"url\": \"https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf\",\n      \"type\": \"PDF\"\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"No failure\", () => pm.expect(pm.response.json().failed).to.eql(0));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Third-party repository docs (GitHub)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{gateway}}/ingest-dynamic/ingest/urls",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-dynamic",
+                    "ingest",
+                    "urls"
+                  ]
+                },
+                "description": "If APP_INGEST_ALLOWED_DOMAINS is set, it must include api.github.com and raw.githubusercontent.com.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"sources\": [\n    {\n      \"url\": \"https://github.com/psf/requests\",\n      \"type\": \"GITHUB_REPO\"\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"No failure\", () => pm.expect(pm.response.json().failed).to.eql(0));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Source URL and fetch date are stored (search hit)",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-dynamic/documents/search?q=example domain&topK=3",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-dynamic",
+                    "documents",
+                    "search"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "example domain"
+                    },
+                    {
+                      "key": "topK",
+                      "value": "3"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "const j = pm.response.json();",
+                      "pm.test(\"Hits carry sourceUrl and validFrom\", () => pm.expect(j.length > 0 && j.every(h => h.sourceUrl && h.validFrom)).to.eql(true));",
+                      "if (j.length) { pm.collectionVariables.set(\"dynamicDocId\", j[0].docId); }"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Task 2 - Versioning",
+          "description": "Criteria: new version keeps old chunks (is_latest=false, valid_from); default query returns only the latest; explicit version returns older content. A new version appears when the page text changes between two ingests.",
+          "item": [
+            {
+              "name": "Default search returns only the latest version",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-dynamic/documents/search?q=example domain&docId={{dynamicDocId}}",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-dynamic",
+                    "documents",
+                    "search"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "example domain"
+                    },
+                    {
+                      "key": "docId",
+                      "value": "{{dynamicDocId}}"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"All hits are latest\", () => pm.expect(pm.response.json().every(h => h.isLatest === true)).to.eql(true));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Explicit version=1 returns that version (older content)",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/ingest-dynamic/documents/search?q=example domain&docId={{dynamicDocId}}&version=1",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-dynamic",
+                    "documents",
+                    "search"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "example domain"
+                    },
+                    {
+                      "key": "docId",
+                      "value": "{{dynamicDocId}}"
+                    },
+                    {
+                      "key": "version",
+                      "value": "1"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"All hits are version 1\", () => pm.expect(pm.response.json().every(h => h.version === 1)).to.eql(true));"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Task 3 - Automation (webhook)",
+          "description": "Criteria: HMAC verified, invalid requests rejected with 401; a valid notification triggers ingestion with no manual step; duplicates deduplicated; failed jobs retried with backoff (see service logs). Set the collection variable webhookSecret first.",
+          "item": [
+            {
+              "name": "Valid signed notification (202, queued)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "X-Signature",
+                    "value": "sha256={{webhookSignature}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{gateway}}/ingest-dynamic/webhooks/vendor",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-dynamic",
+                    "webhooks",
+                    "vendor"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{webhookBody}}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const secret = pm.variables.get(\"webhookSecret\");",
+                      "if (!secret) { throw new Error(\"Set the collection variable webhookSecret (same value as VENDOR_WEBHOOK_SECRET in .env).\"); }",
+                      "const body = JSON.stringify({ eventId: \"evt-\" + Date.now(), sources: [{ url: \"https://example.com/\" }] });",
+                      "pm.collectionVariables.set(\"webhookBody\", body);",
+                      "pm.collectionVariables.set(\"webhookSignature\", CryptoJS.HmacSHA256(body, secret).toString(CryptoJS.enc.Hex));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 202\", () => pm.response.to.have.status(202));",
+                      "pm.test(\"accepted\", () => pm.expect(pm.response.json().status).to.eql(\"accepted\"));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Same event again: deduplicated",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "X-Signature",
+                    "value": "sha256={{webhookSignature}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{gateway}}/ingest-dynamic/webhooks/vendor",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "ingest-dynamic",
+                    "webhooks",
+                    "vendor"
+                  ]
+                },
+                "description": "Re-sends the identical signed body from the previous request.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{{webhookBody}}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"duplicate\", () => pm.expect(pm.response.json().status).to.eql(\"duplicate\"));"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Task 4 - Security (no requests: every control is a rejection)",
+          "description": "The controls (SSRF block, HTTPS-only, allowlist, timeout, size and content-type limits, sanitization) only show up as refused requests, so they are proven by the negative tests listed in the README Task 4 table (UrlPolicyTest, FetcherSecurityTest, ContentSanitizerTest, IngestionSecurityTest), not by this collection.",
+          "item": []
+        }
+      ]
+    },
+    {
+      "name": "Story 3 - retrieval-pre (pre-retrieval pipeline)",
+      "description": "Ingest content first (Story 1 / Story 2). All requests use expand=false except Task 4 so they stay fast and deterministic.",
+      "item": [
+        {
+          "name": "Task 1 - Safe metadata filtering",
+          "description": "Criteria: whitelisted fields and operators; invalid filter gives 400 listing valid fields; AND/OR work; null filter falls through to the standard flow.",
+          "item": [
+            {
+              "name": "No filter: standard flow",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-pre/search?q=access control&expand=false",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-pre",
+                    "search"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "access control"
+                    },
+                    {
+                      "key": "expand",
+                      "value": "false"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"results array\", () => pm.expect(pm.response.json().results).to.be.an(\"array\"));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "AND of two conditions",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-pre/search?q=access control&filterMode=AND&filter=version:eq:1&filter=page:gte:2&expand=false",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-pre",
+                    "search"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "access control"
+                    },
+                    {
+                      "key": "filterMode",
+                      "value": "AND"
+                    },
+                    {
+                      "key": "filter",
+                      "value": "version:eq:1"
+                    },
+                    {
+                      "key": "filter",
+                      "value": "page:gte:2"
+                    },
+                    {
+                      "key": "expand",
+                      "value": "false"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"both hold\", () => pm.expect(pm.response.json().results.every(r => r.version === 1 && r.page >= 2)).to.eql(true));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "OR of two conditions",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-pre/search?q=access control&filterMode=OR&filter=page:eq:1&filter=page:eq:2&expand=false",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-pre",
+                    "search"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "access control"
+                    },
+                    {
+                      "key": "filterMode",
+                      "value": "OR"
+                    },
+                    {
+                      "key": "filter",
+                      "value": "page:eq:1"
+                    },
+                    {
+                      "key": "filter",
+                      "value": "page:eq:2"
+                    },
+                    {
+                      "key": "expand",
+                      "value": "false"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"one holds\", () => pm.expect(pm.response.json().results.every(r => r.page === 1 || r.page === 2)).to.eql(true));"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Task 2 - Query normalization",
+          "description": "Criteria: polite prefixes and trailing question marks stripped; idempotent; original query kept in the logs (check the service log). The ReDoS and 15-case table are unit tests.",
+          "item": [
+            {
+              "name": "Polite prefix and question marks stripped",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-pre/search?q=Please, access control??&expand=false",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-pre",
+                    "search"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "Please, access control??"
+                    },
+                    {
+                      "key": "expand",
+                      "value": "false"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"normalized\", () => pm.expect(pm.response.json().normalizedQuery).to.eql(\"access control\"));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Idempotent: normalizing the result changes nothing",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-pre/search?q=access control&expand=false",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-pre",
+                    "search"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "access control"
+                    },
+                    {
+                      "key": "expand",
+                      "value": "false"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"unchanged\", () => pm.expect(pm.response.json().normalizedQuery).to.eql(\"access control\"));"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Task 3 - Acronym expansion",
+          "description": "Criteria: dictionary is an external file (acronyms.yml); both the acronym and the full form are searched; word boundaries respected; zero matches pass through.",
+          "item": [
+            {
+              "name": "Acronym finds the content that spells it out",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-pre/search?q=MFA&expand=false",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-pre",
+                    "search"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "MFA"
+                    },
+                    {
+                      "key": "expand",
+                      "value": "false"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"results found\", () => pm.expect(pm.response.json().results).to.be.an(\"array\").that.is.not.empty);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Full form finds the same content as the acronym",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-pre/search?q=multi-factor authentication&expand=false",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-pre",
+                    "search"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "multi-factor authentication"
+                    },
+                    {
+                      "key": "expand",
+                      "value": "false"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"results found\", () => pm.expect(pm.response.json().results).to.be.an(\"array\").that.is.not.empty);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Word boundary: a word merely containing an acronym does not trigger",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-pre/search?q=ssoftware&expand=false",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-pre",
+                    "search"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "ssoftware"
+                    },
+                    {
+                      "key": "expand",
+                      "value": "false"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"unchanged\", () => pm.expect(pm.response.json().normalizedQuery).to.eql(\"ssoftware\"));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Zero matches: original query passes through",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-pre/search?q=database encryption&expand=false",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-pre",
+                    "search"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "database encryption"
+                    },
+                    {
+                      "key": "expand",
+                      "value": "false"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"unchanged\", () => pm.expect(pm.response.json().normalizedQuery).to.eql(\"database encryption\"));"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Task 4 - Multi-query expander",
+          "description": "Criteria: configurable number of variants fused; added latency capped; falls back to the original query on failure/timeout; recall with and without expansion. Needs Ollama; on a CPU-only machine raise APP_QUERY_EXPANSION_MAX_ADDED_LATENCY or it falls back (by design).",
+          "item": [
+            {
+              "name": "Baseline: expansion off",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-pre/search?q=how do we protect data at rest&expand=false",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-pre",
+                    "search"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "how do we protect data at rest"
+                    },
+                    {
+                      "key": "expand",
+                      "value": "false"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Expansion on (fused results, or fallback on timeout)",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-pre/search?q=how do we protect data at rest&expand=true",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-pre",
+                    "search"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "how do we protect data at rest"
+                    },
+                    {
+                      "key": "expand",
+                      "value": "true"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"never fails\", () => pm.expect(pm.response.json().results).to.be.an(\"array\"));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Handoff: candidates for the reranker",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-pre/search/candidates?q={{question}}&expand=false",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-pre",
+                    "search",
+                    "candidates"
+                  ],
+                  "query": [
+                    {
+                      "key": "q",
+                      "value": "{{question}}"
+                    },
+                    {
+                      "key": "expand",
+                      "value": "false"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "const j = pm.response.json();",
+                      "pm.test(\"candidates\", () => pm.expect(j.candidates).to.be.an(\"array\"));",
+                      "pm.collectionVariables.set(\"candidatesJson\", JSON.stringify(j.candidates));"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Story 4 - retrieval-post (post-retrieval and grounding)",
+      "description": "The evaluation harness (Task 4) is a command, not an endpoint: run retrieval-post\\scripts\\run-eval.ps1. /rerank, /stitch (with neighborPool) and /ground work on supplied data; /retrieve and /answer need ingested chunks.",
+      "item": [
+        {
+          "name": "Task 1 - Reranker",
+          "description": "Criteria: retrieve wider top-N, rerank to top-k; model version pinned; falls back to the original order if the reranker fails.",
+          "item": [
+            {
+              "name": "Config: model id and revision are pinned",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-post/api/v1/retrieval/config",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-post",
+                    "api",
+                    "v1",
+                    "retrieval",
+                    "config"
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "const j = pm.response.json();",
+                      "pm.test(\"model pinned\", () => { pm.expect(j.modelId).to.be.a(\"string\"); pm.expect(j.modelRevision).to.be.a(\"string\"); pm.expect(j.onnxSha256).to.be.a(\"string\"); });"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Retrieve top-20, rerank to top-5",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-post/api/v1/retrieval/retrieve",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-post",
+                    "api",
+                    "v1",
+                    "retrieval",
+                    "retrieve"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"query\": \"How quickly must a personal data breach be reported?\",\n  \"topN\": 20,\n  \"topK\": 5,\n  \"rerank\": true\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "const j = pm.response.json();",
+                      "pm.test(\"<= 5 returned, latency measured\", () => { pm.expect(j.chunks.length).to.be.at.most(5); pm.expect(j.rerankLatencyMs).to.be.a(\"number\"); });"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Same query without reranking (baseline order)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-post/api/v1/retrieval/retrieve",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-post",
+                    "api",
+                    "v1",
+                    "retrieval",
+                    "retrieve"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"query\": \"How quickly must a personal data breach be reported?\",\n  \"topN\": 20,\n  \"topK\": 5,\n  \"rerank\": false\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"not reranked\", () => pm.expect(pm.response.json().reranked).to.eql(false));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Rerank supplied candidates",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-post/api/v1/retrieval/rerank",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-post",
+                    "api",
+                    "v1",
+                    "retrieval",
+                    "rerank"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"query\": \"What encryption is required for PostgreSQL at rest?\",\n  \"topK\": 2,\n  \"candidates\": [\n    {\n      \"id\": \"c1\",\n      \"content\": \"Physical server rooms require biometric entry.\",\n      \"docId\": \"doc-a\",\n      \"version\": 1,\n      \"source\": \"physical.pdf\",\n      \"page\": 1,\n      \"chunkIndex\": 0\n    },\n    {\n      \"id\": \"c2\",\n      \"content\": \"PostgreSQL data at rest must use AES-256-GCM.\",\n      \"docId\": \"doc-b\",\n      \"version\": 1,\n      \"source\": \"database.pdf\",\n      \"page\": 3,\n      \"chunkIndex\": 4\n    },\n    {\n      \"id\": \"c3\",\n      \"content\": \"Passwords must be rotated every 90 days.\",\n      \"docId\": \"doc-c\",\n      \"version\": 1,\n      \"source\": \"identity.pdf\",\n      \"page\": 2,\n      \"chunkIndex\": 1\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"AES chunk first\", () => pm.expect(pm.response.json().chunks[0].content).to.include(\"AES-256\"));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Rerank the candidates from retrieval-pre (pipeline handoff)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-post/api/v1/retrieval/rerank",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-post",
+                    "api",
+                    "v1",
+                    "retrieval",
+                    "rerank"
+                  ]
+                },
+                "description": "Run \"Handoff: candidates for the reranker\" in Story 3 Task 4 first.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{ \"query\": \"{{question}}\", \"topK\": 3, \"candidates\": {{candidatesJson}} }",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"<= 3 chunks\", () => pm.expect(pm.response.json().chunks.length).to.be.at.most(3));"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Task 2 - Neighbor stitching",
+          "description": "Criteria: adjacent chunks merged by chunk_index with overlap deduplicated; token budget enforced; never crosses documents; first chunk, last chunk and single-chunk document covered.",
+          "item": [
+            {
+              "name": "Middle chunk: neighbors merged, overlap removed",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-post/api/v1/retrieval/stitch",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-post",
+                    "api",
+                    "v1",
+                    "retrieval",
+                    "stitch"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"anchors\": [\n    {\n      \"id\": \"a1\",\n      \"content\": \"All databases are covered by this policy. Encryption at rest uses AES-256-GCM with 256-bit keys.\",\n      \"docId\": \"doc-b\",\n      \"version\": 1,\n      \"source\": \"database.pdf\",\n      \"page\": 3,\n      \"chunkIndex\": 1\n    }\n  ],\n  \"neighborPool\": [\n    {\n      \"id\": \"p0\",\n      \"content\": \"Section 1. Scope of the database policy. All databases are covered by this policy.\",\n      \"docId\": \"doc-b\",\n      \"version\": 1,\n      \"source\": \"database.pdf\",\n      \"page\": 3,\n      \"chunkIndex\": 0\n    },\n    {\n      \"id\": \"p1\",\n      \"content\": \"All databases are covered by this policy. Encryption at rest uses AES-256-GCM with 256-bit keys.\",\n      \"docId\": \"doc-b\",\n      \"version\": 1,\n      \"source\": \"database.pdf\",\n      \"page\": 3,\n      \"chunkIndex\": 1\n    },\n    {\n      \"id\": \"p2\",\n      \"content\": \"Encryption at rest uses AES-256-GCM with 256-bit keys. Keys rotate every year and are stored in the vault.\",\n      \"docId\": \"doc-b\",\n      \"version\": 1,\n      \"source\": \"database.pdf\",\n      \"page\": 3,\n      \"chunkIndex\": 2\n    },\n    {\n      \"id\": \"x2\",\n      \"content\": \"Another document that must never be merged in.\",\n      \"docId\": \"doc-z\",\n      \"version\": 1,\n      \"source\": \"other.pdf\",\n      \"page\": 1,\n      \"chunkIndex\": 1\n    }\n  ],\n  \"windowBefore\": 1,\n  \"windowAfter\": 1,\n  \"tokenBudget\": 500\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "const j = pm.response.json();",
+                      "pm.test(\"merged into one block\", () => pm.expect(j.blocks[0].mergedChunkIndices).to.include.members([0, 1, 2]));",
+                      "pm.test(\"overlap deduplicated\", () => pm.expect(j.blocks[0].content.split(\"AES-256-GCM\").length - 1).to.eql(1));",
+                      "pm.test(\"never crosses documents\", () => pm.expect(j.blocks.every(b => b.docId === \"doc-b\")).to.eql(true));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "First chunk (index 0): nothing before it",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-post/api/v1/retrieval/stitch",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-post",
+                    "api",
+                    "v1",
+                    "retrieval",
+                    "stitch"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"anchors\": [\n    {\n      \"id\": \"a0\",\n      \"content\": \"Section 1. Scope of the database policy. All databases are covered by this policy.\",\n      \"docId\": \"doc-b\",\n      \"version\": 1,\n      \"source\": \"database.pdf\",\n      \"page\": 3,\n      \"chunkIndex\": 0\n    }\n  ],\n  \"neighborPool\": [\n    {\n      \"id\": \"p0\",\n      \"content\": \"Section 1. Scope of the database policy. All databases are covered by this policy.\",\n      \"docId\": \"doc-b\",\n      \"version\": 1,\n      \"source\": \"database.pdf\",\n      \"page\": 3,\n      \"chunkIndex\": 0\n    },\n    {\n      \"id\": \"p1\",\n      \"content\": \"All databases are covered by this policy. Encryption at rest uses AES-256-GCM with 256-bit keys.\",\n      \"docId\": \"doc-b\",\n      \"version\": 1,\n      \"source\": \"database.pdf\",\n      \"page\": 3,\n      \"chunkIndex\": 1\n    },\n    {\n      \"id\": \"p2\",\n      \"content\": \"Encryption at rest uses AES-256-GCM with 256-bit keys. Keys rotate every year and are stored in the vault.\",\n      \"docId\": \"doc-b\",\n      \"version\": 1,\n      \"source\": \"database.pdf\",\n      \"page\": 3,\n      \"chunkIndex\": 2\n    },\n    {\n      \"id\": \"x2\",\n      \"content\": \"Another document that must never be merged in.\",\n      \"docId\": \"doc-z\",\n      \"version\": 1,\n      \"source\": \"other.pdf\",\n      \"page\": 1,\n      \"chunkIndex\": 1\n    }\n  ],\n  \"windowBefore\": 1,\n  \"windowAfter\": 1,\n  \"tokenBudget\": 500\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"starts at 0\", () => pm.expect(pm.response.json().blocks[0].startChunkIndex).to.eql(0));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Last chunk: nothing after it",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-post/api/v1/retrieval/stitch",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-post",
+                    "api",
+                    "v1",
+                    "retrieval",
+                    "stitch"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"anchors\": [\n    {\n      \"id\": \"a2\",\n      \"content\": \"Encryption at rest uses AES-256-GCM with 256-bit keys. Keys rotate every year and are stored in the vault.\",\n      \"docId\": \"doc-b\",\n      \"version\": 1,\n      \"source\": \"database.pdf\",\n      \"page\": 3,\n      \"chunkIndex\": 2\n    }\n  ],\n  \"neighborPool\": [\n    {\n      \"id\": \"p0\",\n      \"content\": \"Section 1. Scope of the database policy. All databases are covered by this policy.\",\n      \"docId\": \"doc-b\",\n      \"version\": 1,\n      \"source\": \"database.pdf\",\n      \"page\": 3,\n      \"chunkIndex\": 0\n    },\n    {\n      \"id\": \"p1\",\n      \"content\": \"All databases are covered by this policy. Encryption at rest uses AES-256-GCM with 256-bit keys.\",\n      \"docId\": \"doc-b\",\n      \"version\": 1,\n      \"source\": \"database.pdf\",\n      \"page\": 3,\n      \"chunkIndex\": 1\n    },\n    {\n      \"id\": \"p2\",\n      \"content\": \"Encryption at rest uses AES-256-GCM with 256-bit keys. Keys rotate every year and are stored in the vault.\",\n      \"docId\": \"doc-b\",\n      \"version\": 1,\n      \"source\": \"database.pdf\",\n      \"page\": 3,\n      \"chunkIndex\": 2\n    },\n    {\n      \"id\": \"x2\",\n      \"content\": \"Another document that must never be merged in.\",\n      \"docId\": \"doc-z\",\n      \"version\": 1,\n      \"source\": \"other.pdf\",\n      \"page\": 1,\n      \"chunkIndex\": 1\n    }\n  ],\n  \"windowBefore\": 1,\n  \"windowAfter\": 1,\n  \"tokenBudget\": 500\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"ends at 2\", () => pm.expect(pm.response.json().blocks[0].endChunkIndex).to.eql(2));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Single-chunk document",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-post/api/v1/retrieval/stitch",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-post",
+                    "api",
+                    "v1",
+                    "retrieval",
+                    "stitch"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"anchors\": [\n    {\n      \"id\": \"s0\",\n      \"content\": \"The only chunk of this document.\",\n      \"docId\": \"doc-single\",\n      \"version\": 1,\n      \"source\": \"single.pdf\",\n      \"page\": 1,\n      \"chunkIndex\": 0\n    }\n  ],\n  \"neighborPool\": [\n    {\n      \"id\": \"s0\",\n      \"content\": \"The only chunk of this document.\",\n      \"docId\": \"doc-single\",\n      \"version\": 1,\n      \"source\": \"single.pdf\",\n      \"page\": 1,\n      \"chunkIndex\": 0\n    }\n  ],\n  \"windowBefore\": 1,\n  \"windowAfter\": 1,\n  \"tokenBudget\": 500\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"one block, one chunk\", () => { const b = pm.response.json().blocks; pm.expect(b.length).to.eql(1); pm.expect(b[0].mergedChunkIndices).to.eql([0]); });"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Tiny token budget is enforced",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-post/api/v1/retrieval/stitch",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-post",
+                    "api",
+                    "v1",
+                    "retrieval",
+                    "stitch"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"anchors\": [\n    {\n      \"id\": \"a1\",\n      \"content\": \"All databases are covered by this policy. Encryption at rest uses AES-256-GCM with 256-bit keys.\",\n      \"docId\": \"doc-b\",\n      \"version\": 1,\n      \"source\": \"database.pdf\",\n      \"page\": 3,\n      \"chunkIndex\": 1\n    }\n  ],\n  \"neighborPool\": [\n    {\n      \"id\": \"p0\",\n      \"content\": \"Section 1. Scope of the database policy. All databases are covered by this policy.\",\n      \"docId\": \"doc-b\",\n      \"version\": 1,\n      \"source\": \"database.pdf\",\n      \"page\": 3,\n      \"chunkIndex\": 0\n    },\n    {\n      \"id\": \"p1\",\n      \"content\": \"All databases are covered by this policy. Encryption at rest uses AES-256-GCM with 256-bit keys.\",\n      \"docId\": \"doc-b\",\n      \"version\": 1,\n      \"source\": \"database.pdf\",\n      \"page\": 3,\n      \"chunkIndex\": 1\n    },\n    {\n      \"id\": \"p2\",\n      \"content\": \"Encryption at rest uses AES-256-GCM with 256-bit keys. Keys rotate every year and are stored in the vault.\",\n      \"docId\": \"doc-b\",\n      \"version\": 1,\n      \"source\": \"database.pdf\",\n      \"page\": 3,\n      \"chunkIndex\": 2\n    },\n    {\n      \"id\": \"x2\",\n      \"content\": \"Another document that must never be merged in.\",\n      \"docId\": \"doc-z\",\n      \"version\": 1,\n      \"source\": \"other.pdf\",\n      \"page\": 1,\n      \"chunkIndex\": 1\n    }\n  ],\n  \"windowBefore\": 1,\n  \"windowAfter\": 1,\n  \"tokenBudget\": 50\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"within budget\", () => pm.expect(pm.response.json().totalEstimatedTokens).to.be.at.most(50 + 20));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Retrieve, rerank and stitch from the database",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-post/api/v1/retrieval/retrieve-and-stitch",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-post",
+                    "api",
+                    "v1",
+                    "retrieval",
+                    "retrieve-and-stitch"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"query\": \"How quickly must a personal data breach be reported?\",\n  \"topN\": 20,\n  \"topK\": 5,\n  \"rerank\": true,\n  \"windowBefore\": 1,\n  \"windowAfter\": 1,\n  \"tokenBudget\": 2000\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"rerank and stitch parts\", () => { const j = pm.response.json(); pm.expect(j).to.have.property(\"rerank\"); pm.expect(j).to.have.property(\"stitch\"); });"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Task 3 - Citations and grounding",
+          "description": "Criteria: every context block has a header (source, version, page); answer only from context and cite; below the similarity threshold the answer is \"I don't know\"; out-of-scope questions are refused.",
+          "item": [
+            {
+              "name": "Citation headers on a supplied block (no LLM)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-post/api/v1/retrieval/ground",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-post",
+                    "api",
+                    "v1",
+                    "retrieval",
+                    "ground"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"query\": \"What encryption is required for PostgreSQL at rest?\",\n  \"blocks\": [\n    {\n      \"docId\": \"doc-b\",\n      \"version\": 1,\n      \"source\": \"database.pdf\",\n      \"startPage\": 3,\n      \"endPage\": 3,\n      \"startChunkIndex\": 1,\n      \"endChunkIndex\": 1,\n      \"mergedChunkIndices\": [\n        1\n      ],\n      \"content\": \"Encryption at rest uses AES-256-GCM.\",\n      \"estimatedTokens\": 12,\n      \"topScore\": 0.82\n    }\n  ],\n  \"similarityThreshold\": 0.1,\n  \"generate\": false\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"source, version, page in the context\", () => { const t = JSON.stringify(pm.response.json()); pm.expect(t).to.include(\"database.pdf\"); });"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "No relevant context: \"I don't know\"",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-post/api/v1/retrieval/ground",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-post",
+                    "api",
+                    "v1",
+                    "retrieval",
+                    "ground"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"query\": \"Who won the 1998 football world cup?\",\n  \"blocks\": [],\n  \"similarityThreshold\": 0.5,\n  \"generate\": false\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"refused\", () => pm.expect(JSON.stringify(pm.response.json()).toLowerCase()).to.include(\"know\"));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Full pipeline with a cited, generated answer (needs Ollama)",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-post/api/v1/retrieval/answer",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-post",
+                    "api",
+                    "v1",
+                    "retrieval",
+                    "answer"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"query\": \"How quickly must a personal data breach be reported?\",\n  \"topN\": 20,\n  \"topK\": 5,\n  \"rerank\": true,\n  \"windowBefore\": 1,\n  \"windowAfter\": 1,\n  \"tokenBudget\": 2000,\n  \"similarityThreshold\": 0.5,\n  \"generate\": true\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"three stages\", () => { const j = pm.response.json(); pm.expect(j).to.have.property(\"rerank\"); pm.expect(j).to.have.property(\"stitch\"); pm.expect(j).to.have.property(\"grounding\"); });"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Out-of-scope question is refused",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{gateway}}/retrieval-post/api/v1/retrieval/answer",
+                  "host": [
+                    "{{gateway}}"
+                  ],
+                  "path": [
+                    "retrieval-post",
+                    "api",
+                    "v1",
+                    "retrieval",
+                    "answer"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"query\": \"What is the best recipe for chocolate cake?\",\n  \"topN\": 20,\n  \"topK\": 5,\n  \"similarityThreshold\": 0.5,\n  \"generate\": true\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+                      "pm.test(\"refused\", () => pm.expect(JSON.stringify(pm.response.json().grounding).toLowerCase()).to.include(\"know\"));"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Task 4 - Evaluation harness (command, no endpoint)",
+          "description": "One command runs it: retrieval-post\\scripts\\run-eval.ps1 (or run-eval.sh). It uses eval/golden-set.json (36 questions), prints recall@k, MRR and a faithfulness check, and writes eval/reports/baseline-report.*. CI runs the regression gate on every pull request to main.",
+          "item": []
+        }
+      ]
+    }
+  ]
+}

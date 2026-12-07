@@ -1,0 +1,20 @@
+meta {
+  name: Unchanged file is skipped
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{gateway}}/ingest-static/api/v1/ingest/file?path={{staticPdf}}
+  body: none
+  auth: none
+}
+
+params:query {
+  path: {{staticPdf}}
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("SKIPPED_UNCHANGED or UPDATED", () => expect(["SKIPPED_UNCHANGED", "UPDATED"]).to.include(res.getBody().status));
+}

@@ -1,0 +1,9 @@
+{
+  "version": "1",
+  "name": "EduPulse - full workflow",
+  "type": "collection",
+  "ignore": [
+    "node_modules",
+    ".git"
+  ]
+}

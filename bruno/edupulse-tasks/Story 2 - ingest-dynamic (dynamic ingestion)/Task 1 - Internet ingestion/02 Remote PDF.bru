@@ -1,0 +1,31 @@
+meta {
+  name: Remote PDF
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{gateway}}/ingest-dynamic/ingest/urls
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "sources": [
+      {
+        "url": "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf",
+        "type": "PDF"
+      }
+    ]
+  }
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("No failure", () => expect(res.getBody().failed).to.eql(0));
+}
+
+docs {
+  Any public HTTPS PDF works; replace the URL if this one is unavailable.
+}

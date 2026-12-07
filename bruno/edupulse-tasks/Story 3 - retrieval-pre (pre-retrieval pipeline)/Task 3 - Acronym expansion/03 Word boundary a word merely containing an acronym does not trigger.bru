@@ -1,0 +1,21 @@
+meta {
+  name: Word boundary: a word merely containing an acronym does not trigger
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{gateway}}/retrieval-pre/search?q=ssoftware&expand=false
+  body: none
+  auth: none
+}
+
+params:query {
+  q: ssoftware
+  expand: false
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("unchanged", () => expect(res.getBody().normalizedQuery).to.eql("ssoftware"));
+}

@@ -1,0 +1,17 @@
+meta {
+  name: Config: model id and revision are pinned
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{gateway}}/retrieval-post/api/v1/retrieval/config
+  body: none
+  auth: none
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  const j = res.getBody();
+  test("model pinned", () => { expect(j.modelId).to.be.a("string"); expect(j.modelRevision).to.be.a("string"); expect(j.onnxSha256).to.be.a("string"); });
+}

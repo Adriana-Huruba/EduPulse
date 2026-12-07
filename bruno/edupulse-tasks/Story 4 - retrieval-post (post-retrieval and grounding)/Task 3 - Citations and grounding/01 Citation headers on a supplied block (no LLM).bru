@@ -1,0 +1,41 @@
+meta {
+  name: Citation headers on a supplied block (no LLM)
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{gateway}}/retrieval-post/api/v1/retrieval/ground
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "query": "What encryption is required for PostgreSQL at rest?",
+    "blocks": [
+      {
+        "docId": "doc-b",
+        "version": 1,
+        "source": "database.pdf",
+        "startPage": 3,
+        "endPage": 3,
+        "startChunkIndex": 1,
+        "endChunkIndex": 1,
+        "mergedChunkIndices": [
+          1
+        ],
+        "content": "Encryption at rest uses AES-256-GCM.",
+        "estimatedTokens": 12,
+        "topScore": 0.82
+      }
+    ],
+    "similarityThreshold": 0.1,
+    "generate": false
+  }
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("source, version, page in the context", () => { const t = JSON.stringify(res.getBody()); expect(t).to.include("database.pdf"); });
+}

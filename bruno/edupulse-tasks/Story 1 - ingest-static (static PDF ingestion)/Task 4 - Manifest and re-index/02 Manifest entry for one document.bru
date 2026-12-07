@@ -1,0 +1,16 @@
+meta {
+  name: Manifest entry for one document
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{gateway}}/ingest-static/api/v1/ingest/manifest/{{staticDocId}}
+  body: none
+  auth: none
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("Matches docId", () => expect(res.getBody().docId).to.eql(bru.getVar("staticDocId")));
+}

@@ -1,0 +1,30 @@
+meta {
+  name: Full pipeline with a cited, generated answer (needs Ollama)
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{gateway}}/retrieval-post/api/v1/retrieval/answer
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "query": "How quickly must a personal data breach be reported?",
+    "topN": 20,
+    "topK": 5,
+    "rerank": true,
+    "windowBefore": 1,
+    "windowAfter": 1,
+    "tokenBudget": 2000,
+    "similarityThreshold": 0.5,
+    "generate": true
+  }
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("three stages", () => { const j = res.getBody(); expect(j).to.have.property("rerank"); expect(j).to.have.property("stitch"); expect(j).to.have.property("grounding"); });
+}

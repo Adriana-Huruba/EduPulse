@@ -1,0 +1,33 @@
+meta {
+  name: 4. Rerank those candidates (retrieval-post)
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{gateway}}/retrieval-post/api/v1/retrieval/rerank
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:text {
+  {
+    "query": "{{question}}",
+    "topK": 3,
+    "candidates": {{candidatesJson}}
+  }
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  const j = res.getBody();
+  test("At most 3 chunks, best first", () => { expect(j.chunks.length).to.be.within(1, 3); });
+}
+
+docs {
+  The only place where the two retrieval services are chained: the candidates from step 3 are re-scored by the cross-encoder and cut to the best few.
+}

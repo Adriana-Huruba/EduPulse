@@ -1,0 +1,46 @@
+meta {
+  name: Single-chunk document
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{gateway}}/retrieval-post/api/v1/retrieval/stitch
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "anchors": [
+      {
+        "id": "s0",
+        "content": "The only chunk of this document.",
+        "docId": "doc-single",
+        "version": 1,
+        "source": "single.pdf",
+        "page": 1,
+        "chunkIndex": 0
+      }
+    ],
+    "neighborPool": [
+      {
+        "id": "s0",
+        "content": "The only chunk of this document.",
+        "docId": "doc-single",
+        "version": 1,
+        "source": "single.pdf",
+        "page": 1,
+        "chunkIndex": 0
+      }
+    ],
+    "windowBefore": 1,
+    "windowAfter": 1,
+    "tokenBudget": 500
+  }
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("one block, one chunk", () => { const b = res.getBody().blocks; expect(b.length).to.eql(1); expect(b[0].mergedChunkIndices).to.eql([0]); });
+}

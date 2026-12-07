@@ -167,6 +167,22 @@ cd eureka-server; .\mvnw spring-boot:run
 
 Without Compose, the services default to `localhost` for the database and for Eureka.
 
+### Postman collection (full workflow)
+
+`postman/edupulse-workflow.postman_collection.json` walks through the whole app with five requests, all through the gateway at `http://localhost:8080`. Import it, start the stack, wait about 30 s for the gateway to learn the routes, put the PDFs in `./resources` and run it top to bottom (Runner):
+
+1. `POST /ingest-static/api/v1/ingest/directory`: ingest the PDFs.
+2. `POST /ingest-dynamic/ingest/urls`: ingest a web page.
+3. `GET /retrieval-pre/search/candidates`: normalized, acronym-expanded search; saves the candidates.
+4. `POST /retrieval-post/api/v1/retrieval/rerank`: reranks the candidates from step 3 (the one place where the two retrieval services are chained).
+5. `POST /retrieval-post/api/v1/retrieval/answer`: retrieve, rerank, stitch, ground and generate a cited answer.
+
+Change the collection variable `question` to ask something else. Generation needs Ollama.
+
+`postman/edupulse-tasks.postman_collection.json` is organized as in the assignment, Story > Task (53 requests), and holds only successful requests (every one expects a 2xx answer), covering each task's acceptance criteria that can be shown that way: for example Story 1 Task 3 deletes a document and checks the orphan count, Story 2 Task 3 sends a signed webhook and then the same event again (deduplicated), and Story 3 Task 1 sends AND and OR filters. Run the stories in order. The upload request sends `resources/zero-trust-architecture-twocolumn.pdf`, so in Postman set Settings > Working directory to the repository root. From the command line: `npx newman run postman/edupulse-tasks.postman_collection.json --working-dir . --env-var "webhookSecret=<your secret>"`. Set the collection variable `webhookSecret` to your `VENDOR_WEBHOOK_SECRET` before Story 2 Task 3 (it is empty on purpose so no secret is committed). Criteria that only show up as a rejection (Story 2 Task 4 security, 400/401 answers, delete of a missing document) are proven by the negative tests, not by this collection. The folder watcher (Story 2 Task 3) and the evaluation harness (Story 4 Task 4) are not HTTP endpoints; their folders explain how to run them. The older per-service collections (`ingest-static/postman`, `retrieval-pre/postman`) are unchanged.
+
+**Bruno:** `bruno/edupulse-tasks` is the same collection (53 requests, same folders, same tests) in Bruno's format. In Bruno choose *Open Collection* and select that folder, select the `local` environment and type your `VENDOR_WEBHOOK_SECRET` into its secret variable `webhookSecret` (secret variables are stored outside the repository), then *Run*. From the command line: `cd bruno/edupulse-tasks; npx @usebruno/cli run --env local --env-var "webhookSecret=<your secret>"`. The upload request reads `resources/zero-trust-architecture-twocolumn.pdf` relative to the collection. Keep the two collections in step when you change a request. `bruno/edupulse-workflow` is the Bruno version of the five-request workflow collection; it needs no secret, so open it, select `local` and run.
+
 ### Tests
 
 The generated `contextLoads` tests start the full Spring context, so they need a reachable Postgres and `POSTGRES_PASSWORD` set and Ollama reachable. Without them `mvnw package` fails. Use `-DskipTests` to build without a database. The Dockerfiles skip tests for the same reason.

@@ -1,0 +1,52 @@
+meta {
+  name: Rerank supplied candidates
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{gateway}}/retrieval-post/api/v1/retrieval/rerank
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "query": "What encryption is required for PostgreSQL at rest?",
+    "topK": 2,
+    "candidates": [
+      {
+        "id": "c1",
+        "content": "Physical server rooms require biometric entry.",
+        "docId": "doc-a",
+        "version": 1,
+        "source": "physical.pdf",
+        "page": 1,
+        "chunkIndex": 0
+      },
+      {
+        "id": "c2",
+        "content": "PostgreSQL data at rest must use AES-256-GCM.",
+        "docId": "doc-b",
+        "version": 1,
+        "source": "database.pdf",
+        "page": 3,
+        "chunkIndex": 4
+      },
+      {
+        "id": "c3",
+        "content": "Passwords must be rotated every 90 days.",
+        "docId": "doc-c",
+        "version": 1,
+        "source": "identity.pdf",
+        "page": 2,
+        "chunkIndex": 1
+      }
+    ]
+  }
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("AES chunk first", () => expect(res.getBody().chunks[0].content).to.include("AES-256"));
+}

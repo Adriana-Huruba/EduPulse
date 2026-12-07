@@ -1,0 +1,22 @@
+meta {
+  name: Ingest one file (saves staticDocId)
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{gateway}}/ingest-static/api/v1/ingest/file?path={{staticPdf}}
+  body: none
+  auth: none
+}
+
+params:query {
+  path: {{staticPdf}}
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  const j = res.getBody();
+  test("docId and checksum returned", () => { expect(j.docId).to.be.a("string"); expect(j.checksum).to.be.a("string"); });
+  bru.setVar("staticDocId", j.docId);
+}

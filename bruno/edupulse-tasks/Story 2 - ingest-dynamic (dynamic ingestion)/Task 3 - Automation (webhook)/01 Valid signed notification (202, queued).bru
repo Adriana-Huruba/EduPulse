@@ -1,0 +1,34 @@
+meta {
+  name: Valid signed notification (202, queued)
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{gateway}}/ingest-dynamic/webhooks/vendor
+  body: text
+  auth: none
+}
+
+headers {
+  X-Signature: sha256={{webhookSignature}}
+  Content-Type: application/json
+}
+
+body:text {
+  {{webhookBody}}
+}
+
+script:pre-request {
+  const CryptoJS = require("crypto-js");
+  const secret = (bru.getEnvVar("webhookSecret") || bru.getVar("webhookSecret"));
+  if (!secret) { throw new Error("Set the secret environment variable webhookSecret (same value as VENDOR_WEBHOOK_SECRET in .env)."); }
+  const body = JSON.stringify({ eventId: "evt-" + Date.now(), sources: [{ url: "https://example.com/" }] });
+  bru.setVar("webhookBody", body);
+  bru.setVar("webhookSignature", CryptoJS.HmacSHA256(body, secret).toString(CryptoJS.enc.Hex));
+}
+
+tests {
+  test("HTTP 202", () => expect(res.getStatus()).to.equal(202));
+  test("accepted", () => expect(res.getBody().status).to.eql("accepted"));
+}

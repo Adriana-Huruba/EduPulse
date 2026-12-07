@@ -1,0 +1,24 @@
+meta {
+  name: Upload a PDF (multipart)
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{gateway}}/ingest-static/api/v1/ingest/upload
+  body: multipartForm
+  auth: none
+}
+
+body:multipart-form {
+  file: @file(../../resources/zero-trust-architecture-twocolumn.pdf)
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("Has docId", () => expect(res.getBody().docId).to.be.a("string"));
+}
+
+docs {
+  Uses resources/zero-trust-architecture-twocolumn.pdf relative to the working directory. In Postman set Settings > Working directory to the repository root (newman: --working-dir .).
+}

@@ -1,0 +1,21 @@
+meta {
+  name: Expansion on (fused results, or fallback on timeout)
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{gateway}}/retrieval-pre/search?q=how%20do%20we%20protect%20data%20at%20rest&expand=true
+  body: none
+  auth: none
+}
+
+params:query {
+  q: how do we protect data at rest
+  expand: true
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("never fails", () => expect(res.getBody().results).to.be.an("array"));
+}

@@ -1,0 +1,241 @@
+{
+  "info": {
+    "name": "EduPulse - full workflow",
+    "description": "One pass through the whole app, in order, through the API gateway (port 8080):\ningest (static PDFs + a web page) -> pre-retrieval search -> rerank of those candidates -> grounded answer.\n\nSetup: docker compose up --build -d, wait about 30 s for the gateway to learn the routes, put the PDFs in ./resources, then run the requests top to bottom (Runner).\nQuery expansion and text generation need Ollama; without it they fall back or are refused, as designed.\nChange the collection variable \"question\" to ask something else.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "gateway",
+      "value": "http://localhost:8080"
+    },
+    {
+      "key": "question",
+      "value": "access control"
+    },
+    {
+      "key": "candidatesJson",
+      "value": "[]"
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Ingest PDFs (ingest-static)",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{gateway}}/ingest-static/api/v1/ingest/directory",
+          "host": [
+            "{{gateway}}"
+          ],
+          "path": [
+            "ingest-static",
+            "api",
+            "v1",
+            "ingest",
+            "directory"
+          ]
+        },
+        "description": "Parses, chunks, embeds and stores every PDF in ./resources. Unchanged files are skipped, so it is safe to re-run."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const j = pm.response.json();",
+              "pm.test(\"Has per-file results\", () => pm.expect(j.results).to.be.an(\"array\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Ingest a web page (ingest-dynamic)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{gateway}}/ingest-dynamic/ingest/urls",
+          "host": [
+            "{{gateway}}"
+          ],
+          "path": [
+            "ingest-dynamic",
+            "ingest",
+            "urls"
+          ]
+        },
+        "description": "Fetches the page through the SSRF/size/content-type checks, removes boilerplate, stores it as version 1 (or version n+1 if the text changed).",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"sources\": [\n    {\n      \"url\": \"https://example.com/\"\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"No failed source\", () => pm.expect(pm.response.json().failed).to.eql(0));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Pre-retrieval search (retrieval-pre)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{gateway}}/retrieval-pre/search/candidates?q={{question}}&expand=false",
+          "host": [
+            "{{gateway}}"
+          ],
+          "path": [
+            "retrieval-pre",
+            "search",
+            "candidates"
+          ],
+          "query": [
+            {
+              "key": "q",
+              "value": "{{question}}"
+            },
+            {
+              "key": "expand",
+              "value": "false"
+            }
+          ]
+        },
+        "description": "Normalizes the question, expands acronyms and runs the full-text search. The candidates are saved for the next step. expand=false keeps it fast; set it to true to also use LLM query variants."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const j = pm.response.json();",
+              "pm.test(\"Found candidates (is anything ingested?)\", () => pm.expect(j.candidates).to.be.an(\"array\").that.is.not.empty);",
+              "pm.collectionVariables.set(\"candidatesJson\", JSON.stringify(j.candidates));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Rerank those candidates (retrieval-post)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{gateway}}/retrieval-post/api/v1/retrieval/rerank",
+          "host": [
+            "{{gateway}}"
+          ],
+          "path": [
+            "retrieval-post",
+            "api",
+            "v1",
+            "retrieval",
+            "rerank"
+          ]
+        },
+        "description": "The only place where the two retrieval services are chained: the candidates from step 3 are re-scored by the cross-encoder and cut to the best few.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"query\": \"{{question}}\",\n  \"topK\": 3,\n  \"candidates\": {{candidatesJson}}\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const j = pm.response.json();",
+              "pm.test(\"At most 3 chunks, best first\", () => { pm.expect(j.chunks.length).to.be.within(1, 3); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Grounded answer (retrieval-post)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{gateway}}/retrieval-post/api/v1/retrieval/answer",
+          "host": [
+            "{{gateway}}"
+          ],
+          "path": [
+            "retrieval-post",
+            "api",
+            "v1",
+            "retrieval",
+            "answer"
+          ]
+        },
+        "description": "Full Story 4 pipeline from the vector store: retrieve a wider top-N, rerank, stitch neighbours, check the similarity threshold (\"I don't know\" below it) and generate a cited answer. Set generate to false to skip the LLM.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"query\": \"{{question}}\",\n  \"topN\": 20,\n  \"topK\": 5,\n  \"rerank\": true,\n  \"windowBefore\": 1,\n  \"windowAfter\": 1,\n  \"tokenBudget\": 2000,\n  \"similarityThreshold\": 0.5,\n  \"generate\": true\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "const j = pm.response.json();",
+              "pm.test(\"Has rerank, stitch and grounding stages\", () => { pm.expect(j).to.have.property(\"rerank\"); pm.expect(j).to.have.property(\"stitch\"); pm.expect(j).to.have.property(\"grounding\"); });"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

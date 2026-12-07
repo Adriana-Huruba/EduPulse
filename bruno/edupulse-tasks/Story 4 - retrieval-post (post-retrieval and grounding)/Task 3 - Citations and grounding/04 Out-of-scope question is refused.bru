@@ -1,0 +1,26 @@
+meta {
+  name: Out-of-scope question is refused
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{gateway}}/retrieval-post/api/v1/retrieval/answer
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "query": "What is the best recipe for chocolate cake?",
+    "topN": 20,
+    "topK": 5,
+    "similarityThreshold": 0.5,
+    "generate": true
+  }
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("refused", () => expect(JSON.stringify(res.getBody().grounding).toLowerCase()).to.include("know"));
+}

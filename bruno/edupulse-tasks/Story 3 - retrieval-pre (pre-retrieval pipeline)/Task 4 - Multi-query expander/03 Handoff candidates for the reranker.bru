@@ -1,0 +1,23 @@
+meta {
+  name: Handoff: candidates for the reranker
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{gateway}}/retrieval-pre/search/candidates?q={{question}}&expand=false
+  body: none
+  auth: none
+}
+
+params:query {
+  q: {{question}}
+  expand: false
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  const j = res.getBody();
+  test("candidates", () => expect(j.candidates).to.be.an("array"));
+  bru.setVar("candidatesJson", JSON.stringify(j.candidates));
+}

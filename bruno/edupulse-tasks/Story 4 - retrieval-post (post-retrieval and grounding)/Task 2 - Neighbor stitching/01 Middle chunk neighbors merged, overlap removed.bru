@@ -1,0 +1,76 @@
+meta {
+  name: Middle chunk: neighbors merged, overlap removed
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{gateway}}/retrieval-post/api/v1/retrieval/stitch
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "anchors": [
+      {
+        "id": "a1",
+        "content": "All databases are covered by this policy. Encryption at rest uses AES-256-GCM with 256-bit keys.",
+        "docId": "doc-b",
+        "version": 1,
+        "source": "database.pdf",
+        "page": 3,
+        "chunkIndex": 1
+      }
+    ],
+    "neighborPool": [
+      {
+        "id": "p0",
+        "content": "Section 1. Scope of the database policy. All databases are covered by this policy.",
+        "docId": "doc-b",
+        "version": 1,
+        "source": "database.pdf",
+        "page": 3,
+        "chunkIndex": 0
+      },
+      {
+        "id": "p1",
+        "content": "All databases are covered by this policy. Encryption at rest uses AES-256-GCM with 256-bit keys.",
+        "docId": "doc-b",
+        "version": 1,
+        "source": "database.pdf",
+        "page": 3,
+        "chunkIndex": 1
+      },
+      {
+        "id": "p2",
+        "content": "Encryption at rest uses AES-256-GCM with 256-bit keys. Keys rotate every year and are stored in the vault.",
+        "docId": "doc-b",
+        "version": 1,
+        "source": "database.pdf",
+        "page": 3,
+        "chunkIndex": 2
+      },
+      {
+        "id": "x2",
+        "content": "Another document that must never be merged in.",
+        "docId": "doc-z",
+        "version": 1,
+        "source": "other.pdf",
+        "page": 1,
+        "chunkIndex": 1
+      }
+    ],
+    "windowBefore": 1,
+    "windowAfter": 1,
+    "tokenBudget": 500
+  }
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  const j = res.getBody();
+  test("merged into one block", () => expect(j.blocks[0].mergedChunkIndices).to.include.members([0, 1, 2]));
+  test("overlap deduplicated", () => expect(j.blocks[0].content.split("AES-256-GCM").length - 1).to.eql(1));
+  test("never crosses documents", () => expect(j.blocks.every(b => b.docId === "doc-b")).to.eql(true));
+}

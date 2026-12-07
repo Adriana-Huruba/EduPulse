@@ -1,0 +1,21 @@
+meta {
+  name: 1. Ingest PDFs (ingest-static)
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{gateway}}/ingest-static/api/v1/ingest/directory
+  body: none
+  auth: none
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  const j = res.getBody();
+  test("Has per-file results", () => expect(j.results).to.be.an("array"));
+}
+
+docs {
+  Parses, chunks, embeds and stores every PDF in ./resources. Unchanged files are skipped, so it is safe to re-run.
+}

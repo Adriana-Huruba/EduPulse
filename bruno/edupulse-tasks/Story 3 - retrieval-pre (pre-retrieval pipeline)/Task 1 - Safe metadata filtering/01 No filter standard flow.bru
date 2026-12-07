@@ -1,0 +1,21 @@
+meta {
+  name: No filter: standard flow
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{gateway}}/retrieval-pre/search?q=access%20control&expand=false
+  body: none
+  auth: none
+}
+
+params:query {
+  q: access control
+  expand: false
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("results array", () => expect(res.getBody().results).to.be.an("array"));
+}

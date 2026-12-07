@@ -1,0 +1,21 @@
+meta {
+  name: Zero matches: original query passes through
+  type: http
+  seq: 4
+}
+
+get {
+  url: {{gateway}}/retrieval-pre/search?q=database%20encryption&expand=false
+  body: none
+  auth: none
+}
+
+params:query {
+  q: database encryption
+  expand: false
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("unchanged", () => expect(res.getBody().normalizedQuery).to.eql("database encryption"));
+}

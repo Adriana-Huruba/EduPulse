@@ -1,0 +1,16 @@
+meta {
+  name: Reconcile manifest vs vector store (zero drift)
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{gateway}}/ingest-static/api/v1/ingest/manifest/reconcile
+  body: none
+  auth: none
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("In sync", () => { const j = res.getBody(); expect(j.driftCount).to.eql(0); expect(j.inSync).to.eql(true); });
+}

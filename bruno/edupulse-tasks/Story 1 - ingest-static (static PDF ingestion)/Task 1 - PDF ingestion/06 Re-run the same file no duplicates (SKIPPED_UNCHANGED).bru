@@ -1,0 +1,20 @@
+meta {
+  name: Re-run the same file: no duplicates (SKIPPED_UNCHANGED)
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{gateway}}/ingest-static/api/v1/ingest/file?path={{staticPdf}}
+  body: none
+  auth: none
+}
+
+params:query {
+  path: {{staticPdf}}
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("Skipped", () => expect(res.getBody().status).to.eql("SKIPPED_UNCHANGED"));
+}

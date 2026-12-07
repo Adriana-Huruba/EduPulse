@@ -1,0 +1,19 @@
+meta {
+  name: Full re-index (add ?embeddingModel=... to switch models)
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{gateway}}/ingest-static/api/v1/ingest/reindex
+  body: none
+  auth: none
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+}
+
+docs {
+  Without the parameter the active model is used. A different model needs matching EMBEDDING_DIMENSIONS in .env and an empty vector_store (see README).
+}

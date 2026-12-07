@@ -1,0 +1,24 @@
+meta {
+  name: OR of two conditions
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{gateway}}/retrieval-pre/search?q=access%20control&filterMode=OR&filter=page%3Aeq%3A1&filter=page%3Aeq%3A2&expand=false
+  body: none
+  auth: none
+}
+
+params:query {
+  q: access control
+  filterMode: OR
+  filter: page:eq:1
+  filter: page:eq:2
+  expand: false
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("one holds", () => expect(res.getBody().results.every(r => r.page === 1 || r.page === 2)).to.eql(true));
+}

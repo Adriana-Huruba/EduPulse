@@ -1,0 +1,25 @@
+meta {
+  name: Same query without reranking (baseline order)
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{gateway}}/retrieval-post/api/v1/retrieval/retrieve
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "query": "How quickly must a personal data breach be reported?",
+    "topN": 20,
+    "topK": 5,
+    "rerank": false
+  }
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("not reranked", () => expect(res.getBody().reranked).to.eql(false));
+}

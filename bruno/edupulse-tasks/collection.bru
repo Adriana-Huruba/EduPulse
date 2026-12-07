@@ -1,0 +1,16 @@
+vars:pre-request {
+  gateway: http://localhost:8080
+  question: access control
+  staticPdf: cybersecurity-policy-iso27001.pdf
+  staticDocId: 
+  dynamicDocId: 
+  candidatesJson: []
+}
+
+docs {
+  Every endpoint needed to demonstrate each task of Epic 1, grouped as in the assignment: Story > Task. All requests go through the API gateway (port 8080).
+
+  Setup: docker compose up --build -d; wait about 30 s for the gateway to learn the routes; put the sample PDFs in ./resources; run the stories in order (1 to 4).
+  Variables: gateway, question, staticPdf. staticDocId, dynamicDocId and candidatesJson are filled by earlier requests.
+  webhookSecret is a secret variable of the "local" environment: select the environment and type the VENDOR_WEBHOOK_SECRET from .env there (it is stored outside the repository). Query expansion and answer generation need Ollama.
+}

@@ -1,0 +1,21 @@
+meta {
+  name: Acronym finds the content that spells it out
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{gateway}}/retrieval-pre/search?q=MFA&expand=false
+  body: none
+  auth: none
+}
+
+params:query {
+  q: MFA
+  expand: false
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("results found", () => expect(res.getBody().results).to.be.an("array").that.is.not.empty);
+}

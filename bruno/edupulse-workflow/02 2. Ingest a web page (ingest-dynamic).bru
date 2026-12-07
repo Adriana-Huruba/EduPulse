@@ -1,0 +1,30 @@
+meta {
+  name: 2. Ingest a web page (ingest-dynamic)
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{gateway}}/ingest-dynamic/ingest/urls
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "sources": [
+      {
+        "url": "https://example.com/"
+      }
+    ]
+  }
+}
+
+tests {
+  test("HTTP 200", () => expect(res.getStatus()).to.equal(200));
+  test("No failed source", () => expect(res.getBody().failed).to.eql(0));
+}
+
+docs {
+  Fetches the page through the SSRF/size/content-type checks, removes boilerplate, stores it as version 1 (or version n+1 if the text changed).
+}

@@ -1,0 +1,9 @@
+{
+  "version": "1",
+  "name": "EduPulse - endpoints by story and task",
+  "type": "collection",
+  "ignore": [
+    "node_modules",
+    ".git"
+  ]
+}
