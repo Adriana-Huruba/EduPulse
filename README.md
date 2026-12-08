@@ -466,18 +466,71 @@ Known limits of Task 4:
 
 ### Story 3: Pre-retrieval pipeline (`retrieval-pre`, port 8083)
 
-**Present now:** `retrieval-pre` prepares a query and searches the shared PostgreSQL table. It returns up to 20 document chunks.
+**Present now:** `retrieval-pre` prepares a question and returns up to 20 matching chunks from the shared PostgreSQL table. It searches content loaded by Stories 1 and 2 and can package the results for Story 4.
 
 | Task | Status |
-|---|---|
-| 1. Safe metadata filtering (validated filter object, whitelisted fields, explicit errors) | **Done** |
-| 2. Query normalization (ordered, precompiled, ReDoS-safe regex rules) | **Done** |
+| --- | --- |
+| 1. Safe metadata filtering | **Done** |
+| 2. Query normalization | **Done** |
 | 3. Acronym and synonym expansion | **Done** |
-| 4. Multi-query expander with result fusion and a cost/latency cap | **Done** |
+| 4. Multi-query expansion and result fusion | **Done** |
 
-`GET /retrieval-pre/search` cleans the query, checks filters such as version and page, and expands terms such as `MFA`. It can search several versions of the query, then combine the results without duplicates. If that extra work fails or exceeds its budget, it returns the original search results.
+#### Task 1: Safe metadata filtering
 
-`GET /retrieval-pre/search/candidates` returns JSON ready to send to Story 4's `/rerank` endpoint. Story 4's `/answer` still runs its own search. See the [module README](retrieval-pre/README.md) for examples, settings and tests.
+`GET /retrieval-pre/search` takes the question as `q`. Add one `filter=field:operator:value` parameter per condition. By default, every condition must match (`AND`). Use `filterMode=OR` to accept chunks that match any condition.
+
+| Fields | Allowed operators |
+| --- | --- |
+| `doc_id`, `source`, `checksum`, `source_url` | `eq`, `ne` |
+| `version`, `page`, `chunk_index` | `eq`, `ne`, `gt`, `gte`, `lt`, `lte` |
+| `is_latest` | `eq`, `ne` |
+
+The service validates field names, operators, and value types before running the PostgreSQL search. It allows up to 16 filters and up to 512 characters per value. PostgreSQL applies the conditions using bound values. A malformed filter returns HTTP 400 with a readable error. A valid search with zero matches returns HTTP 200 and an empty result list.
+
+The default search excludes archived versions and still includes documents without version markers. An explicit `version` or `is_latest` filter lets users search historical records. For example, the following request searches version 1 from page 2 onward.
+
+```powershell
+curl.exe --get http://localhost:8080/retrieval-pre/search --data-urlencode "q=access control" --data-urlencode "filter=version:eq:1" --data-urlencode "filter=page:gte:2" --data-urlencode "expand=false"
+```
+
+#### Task 2: Query normalization
+
+Before searching, the service cleans the incoming text using precompiled regular expressions in a fixed order. The rules remove common polite prefixes and extra question punctuation and tidy whitespace. For example, `Please, access control??` becomes `access control`. Applying normalization again produces the same result.
+
+The regular expressions have a bounded input. The API rejects missing queries, queries longer than 4,096 characters, and queries that become empty after normalization. The original query is recorded in the application log, and the response exposes `normalizedQuery` alongside `results`. In Postman, compare a request containing the polite prefix with a second request using the cleaned query.
+
+#### Task 3: Acronym and synonym expansion
+
+The service loads equivalent terms from [the YAML dictionary](retrieval-pre/src/main/resources/acronyms.yml). An entry can group an acronym, its full form, and additional spellings. For example, `MFA`, `multi-factor authentication`, and `multifactor authentication` belong to the same group.
+
+Matching is case-insensitive and works in both directions at whole-word or phrase boundaries. Searching for `MFA enrollment` can match the full phrase for MFA while keeping `enrollment` as a separate search requirement. A query without a dictionary match keeps its original terms. To demonstrate dictionary matching by itself, send `q=MFA` and `q=multi-factor authentication` with `expand=false`.
+
+The default dictionary ships with the service. Set `APP_QUERY_EXPANSION_DICTIONARY` to a custom file resource and restart the service to use a different dictionary.
+
+#### Task 4: Multi-query expansion and result fusion
+
+The service runs a baseline search and can ask Ollama to suggest alternative phrasings. It searches the valid variants with the same metadata filters and combines the rankings using reciprocal rank fusion. A chunk can receive contributions from several ranked lists and appears once in the final response.
+
+| Setting | Default |
+| --- | --- |
+| `APP_QUERY_EXPANSION_ENABLED` | `true` |
+| `APP_QUERY_EXPANSION_MODEL` | `llama3.2` |
+| `APP_QUERY_EXPANSION_VARIANTS` | `3` |
+| `APP_QUERY_EXPANSION_MAX_ADDED_LATENCY` | `1500ms` |
+| `APP_QUERY_EXPANSION_MAX_OUTPUT_TOKENS` | `96` |
+| `APP_QUERY_EXPANSION_MAX_TOTAL_TOKENS` | `512` |
+
+If expansion fails, times out, or exceeds its budget, the service returns the baseline results. Compare the same question with `expand=false` and `expand=true`. The logs show the expansion status, number of variants, elapsed time, and token counts when available. Dictionary expansion is available in both requests.
+
+#### Handoff to Story 4
+
+`GET /retrieval-pre/search/candidates` accepts the same parameters as `/search`. It returns the normalized question as `query` and the ranked chunks as `candidates`, with the original passage text and metadata such as document ID, version, page, and chunk index. This JSON matches the input expected by `POST /retrieval-post/api/v1/retrieval/rerank` and can be passed as the request body in Postman. Call the reranker when the list contains candidates. Story 4's `/answer` endpoint runs its own search.
+
+#### Tests and demo
+
+The Story 3 suite covers query and filter validation, dictionary matching, expansion and fallback, and PostgreSQL search with versioned documents. All 55 tests passed with PostgreSQL enabled. In a separate five-question test using fixed query variants, Recall@5 increased from 0.40 to 1.00 on that fixture. The handoff payload was also verified against Story 4's reranking endpoint.
+
+See the [module README](retrieval-pre/README.md) for test setup and the [shared Postman collection](postman/edupulse-tasks.postman_collection.json) for the demo requests.
 
 ### Story 4: Post-retrieval and grounding (`retrieval-post`, port 8084)
 
