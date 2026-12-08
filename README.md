@@ -4,7 +4,7 @@ A RAG (retrieval-augmented generation) system split into Spring Boot microservic
 
 **Epic 1: RAG, deadline December 7.** Each story has its own microservice.
 
-> **Current state:** Story 1, Tasks 1–4 (all static ingestion tasks in `ingest-static`), Story 2, Tasks 1–3 (internet ingestion, versioning, and automation in `ingest-dynamic`), and Story 3, Tasks 1 and 2 (`retrieval-pre`) are implemented with automated tests. See [Story status](#story-status).
+> **Current state:** Story 1, Tasks 1–4 (all static ingestion tasks in `ingest-static`), Story 2, Tasks 1–4 (internet ingestion, versioning, automation, and security in `ingest-dynamic`), Story 3, Tasks 1–4 (`retrieval-pre`), and Story 4, Tasks 1–4 (cross-encoder reranking, neighbor stitching, grounded citations/refusal, and evaluation harness in `retrieval-post`) are implemented with automated tests. See [Story status](#story-status).
 
 ---
 
@@ -481,7 +481,112 @@ Known limits of Task 4:
 
 ### Story 4: Post-retrieval and grounding (`retrieval-post`, port 8084)
 
-**Present now:** full Story 4 implementation — pinned in-process ONNX cross-encoder reranker (`cross-encoder/ms-marco-MiniLM-L6-v2` at commit `233902d25c440f23af6f7d6e94d2946bac0bee0a` with SHA-256 verification and fallback to original order), same-document neighbor stitching with overlap deduplication and strict token budget, `[SOURCE N | source | version | page]` citation headers with grounded prompting and `0.50` similarity-threshold `"I don't know."` refusal gate, and a 36-question evaluation harness with committed baseline report and pre-merge regression gate.
+**Present now:** full Story 4 implementation — pinned in-process ONNX cross-encoder reranker (`cross-encoder/ms-marco-MiniLM-L6-v2` at commit `233902d25c440f23af6f7d6e94d2946bac0bee0a` with SHA-256 verification and resilient fallback to original order), same-document/same-version neighbor stitching with overlap deduplication and strict token budget, `[SOURCE N | source | version | page]` citation headers with grounded prompting and a `0.50` similarity-threshold `"I don't know."` refusal gate, and a 36-question evaluation harness with committed baseline report and pre-merge CI regression gate. It does **not** create the `vector_store` table.
+
+**Endpoints (via gateway `http://localhost:8080/retrieval-post` or directly on port `8084`):**
+- `POST /api/v1/retrieval/retrieve` — retrieves a wider `topN` candidate pool from `pgvector` (optional `filterExpression`) and reranks down to `topK`
+- `POST /api/v1/retrieval/rerank` — reranks caller-supplied candidate chunks directly without querying `pgvector` (used to chain with `retrieval-pre`'s `/search/candidates`)
+- `POST /api/v1/retrieval/stitch` — expands supplied anchor chunks with surrounding neighbors from `pgvector` (or from an optional inline `neighborPool` for standalone demos) under a strict token budget
+- `POST /api/v1/retrieval/retrieve-and-stitch` — runs Task 1 (retrieve `topN` + rerank to `topK`) followed by Task 2 (neighbor stitching)
+- `POST /api/v1/retrieval/ground` — applies the similarity-threshold refusal gate, formats `[SOURCE N | source | version | page]` citation headers, builds the grounded prompt, and optionally invokes Ollama on caller-supplied blocks
+- `POST /api/v1/retrieval/answer` — runs the full end-to-end Story 4 pipeline (Task 1 rerank -> Task 2 neighbor stitch -> Task 3 citation headers, threshold gate, and grounded LLM answer)
+- `GET /api/v1/retrieval/config` — returns active reranker, stitcher, and grounding settings plus pinned model metadata
+
+Error handling (`GlobalExceptionHandler`): invalid request payloads (`@Valid` or `IllegalArgumentException`) return `400` with structured `details`/`error`; LLM generation failures (`GroundingException`, e.g. Ollama unreachable) are logged and mapped to `503 Service Unavailable`.
+
+#### Task 1: Cross-encoder reranker
+
+First-stage bi-encoder vector search retrieves a wider candidate pool (`topN`, default `20`) and scores each `(query, candidate)` pair jointly in-process using ONNX Runtime (`com.microsoft.onnxruntime:onnxruntime:1.32.0`) before truncating to `topK` (default `5`).
+
+| Step | Class | Notes |
+|---|---|---|
+| Retrieve | `VectorStoreCandidateRetriever` | Fetches `topN` candidates from `pgvector` via Spring AI `VectorStore.similaritySearch(...)`, optionally applying a metadata filter expression. |
+| Model pinning | `PinnedModelManager` | Lazily downloads `cross-encoder/ms-marco-MiniLM-L6-v2` at pinned commit `233902d25c440f23af6f7d6e94d2946bac0bee0a` (`onnx/model.onnx` FP32 + `vocab.txt`, 30,522 BERT uncased tokens) to `app.rerank.model-cache-dir` (`models/reranker`, git-ignored) and verifies SHA-256 `5d3e70fd0c9ff14b9b5169a51e957b7a9c74897afd0a35ce4bd318150c1d4d4a` before loading. |
+| Tokenize & score | `WordPieceTokenizer`, `OnnxCrossEncoderReranker` | Pure-Java BERT uncased WordPiece tokenizer (`maxSequenceLength=512`) feeds ONNX Runtime; raw logits are normalized via sigmoid into `(0, 1)`. |
+| Truncate & fallback | `PostRetrievalRerankService` | Sorts descending by `rerankScore` (tie-breaking by `originalRank`), truncates to `topK`, attaches `rerank_score` and `original_rank` metadata, and logs latency and top score. On any error (missing/corrupted artifact, ONNX failure, non-finite scores, count mismatch), logs the error and returns the top-k candidates in **original vector-retrieval order** with `fallbackUsed=true` and `fallbackReason` populated. |
+
+```powershell
+curl.exe -X POST http://localhost:8080/retrieval-post/api/v1/retrieval/retrieve -H "Content-Type: application/json" -d '{
+  "query": "How quickly must a personal data breach be reported?",
+  "topN": 20, "topK": 5, "rerank": true
+}'
+```
+
+**Measured quality & CPU latency** (`OnnxCrossEncoderGoldenSetBenchmarkTest`, 24 answerable compliance questions over 40 chunks, `topN=20 -> topK=5`):
+
+| Metric | Baseline (No Reranking) | With Cross-Encoder Reranking | Delta |
+|---|---:|---:|---:|
+| **MRR@5** | `0.8264` | **`0.9375`** | **+0.1111 (+13.4%)** |
+| **Recall@1** | `0.6667` | **`0.8750`** | **+0.2083 (+31.2%)** |
+| **Recall@5** | `1.0000` | `1.0000` | `0.0000` |
+| **CPU latency** | `0 ms` | cold load `~450 ms`, steady-state mean **`~186 ms`**, p50 **`~194 ms`**, p95 **`~224 ms`** | well within `< 2.0 s` NFR |
+
+Configuration (`RerankProperties`, `app.rerank.*`): `APP_RERANK_ENABLED` (`true`), `APP_RERANK_TOP_N` (`20`, `1..200`), `APP_RERANK_TOP_K` (`5`, `1..100`), `APP_RERANK_MODEL_ID`, `APP_RERANK_MODEL_REVISION`, `APP_RERANK_ONNX_FILE`, `APP_RERANK_ONNX_SHA256`, `APP_RERANK_VOCAB_FILE`, `APP_RERANK_MODEL_CACHE_DIR` (`models/reranker`), `APP_RERANK_AUTO_DOWNLOAD` (`true`), `APP_RERANK_MAX_SEQUENCE_LENGTH` (`512`), `APP_RERANK_DOWNLOAD_TIMEOUT_SECONDS` (`60`).
+
+#### Task 2: Neighbor stitching
+
+Expands top reranked anchor chunks with adjacent chunks from the same document so answers never lose sentences cut across chunk boundaries, while strictly respecting document/version isolation and a token budget.
+
+- **Same-document & version isolation (`JdbcNeighborChunkRepository`, `NeighborStitchingService`):** queries PostgreSQL `vector_store` filtered strictly by `metadata->>'doc_id' = ?` (and `(metadata->>'version')::int = ?` when present) and `(metadata->>'chunk_index')::int BETWEEN max(0, chunk_index - windowBefore) AND (chunk_index + windowAfter)`. Groups and coalesces touching or overlapping windows per `(doc_id, version)` key and re-validates every neighbor in memory as defense-in-depth so stitching **never crosses document or version boundaries**.
+- **Overlap deduplication (`OverlapDeduplicator`):** merges adjacent chunks in `chunk_index` order by stripping the longest matching suffix/prefix overlap (exact or whitespace-normalized) within `[minOverlapChars, maxOverlapChars]`.
+- **Strict token budget (`TokenEstimator`):** allocates tokens in descending anchor-relevance order, expanding outward (`-1`, `+1`, `-2`, `+2`, ...) only while the merged block fits in the remaining budget, guaranteeing `totalEstimatedTokens <= tokenBudget`.
+- **Failure safety:** if PostgreSQL neighbor lookup fails, the error is logged and the service falls back to emitting the anchor chunks unmodified (`fallbackUsed=true`, `fallbackReason` populated).
+
+Configuration (`StitchProperties`, `app.stitch.*`): `APP_STITCH_ENABLED` (`true`), `APP_STITCH_WINDOW_BEFORE` (`1`, `0..5`), `APP_STITCH_WINDOW_AFTER` (`1`, `0..5`), `APP_STITCH_MAX_TOKEN_BUDGET` (`2000`, `50..32000`), `APP_STITCH_MIN_OVERLAP_CHARS` (`15`), `APP_STITCH_MAX_OVERLAP_CHARS` (`400`), `APP_VECTOR_TABLE_NAME` (`vector_store`).
+
+#### Task 3: Citations, grounded prompt, and similarity-threshold refusal
+
+Formats every stitched context block with verifiable provenance, builds a strict grounded prompt, and refuses out-of-scope queries before calling the LLM.
+
+- **Citation headers (`CitationHeaderFormatter`):** prefixes each context block with `[SOURCE N | source: <filename> | version: <v> | page: <page or startPage-endPage>]` and returns structured `Citation` records (`index`, `docId`, `source`, `version`, `page`, `score`, `header`, `snippet`).
+- **Grounded prompt (`GroundedPromptBuilder`):** instructs the LLM to answer **only** from the provided context blocks, cite every factual statement inline with `[SOURCE N]`, and reply with exactly `"I don't know."` if the context does not contain the answer.
+- **Similarity-threshold refusal gate (`GroundedAnswerService`):** checks the top relevance score against `app.grounding.similarity-threshold` (`0.50`). If no blocks are retrieved or `maxScore < threshold`, the service short-circuits without calling Ollama and returns `"I don't know."` (`refused=true`, `citations=[]`). Only blocks meeting the threshold enter the prompt.
+- **LLM generation (`SpringAiAnswerGenerator`):** calls Spring AI `ChatClient` backed by Ollama (`APP_CHAT_MODEL`, default `llama3.2`). Setting `APP_GROUNDING_CHAT_ENABLED=false` (or `generate=false` per request) returns the grounded prompt and citations without invoking Ollama.
+
+```powershell
+curl.exe -X POST http://localhost:8080/retrieval-post/api/v1/retrieval/answer -H "Content-Type: application/json" -d '{
+  "query": "What encryption is required for PostgreSQL at rest?",
+  "topN": 20, "topK": 5, "windowBefore": 1, "windowAfter": 1, "tokenBudget": 2000
+}'
+```
+
+**Threshold justification (`GroundingThresholdEvalTest`):** evaluated with the pinned ONNX cross-encoder across 24 in-scope compliance questions (`golden-set.json`) and 10 out-of-scope questions (`out-of-scope.json`):
+
+| Question Set | Count | Min Top-1 Score | Mean Top-1 Score | Max Top-1 Score | Outcome at `threshold = 0.50` |
+|---|---:|---:|---:|---:|---|
+| In-scope compliance (`golden-set.json`) | 24 | `0.9812` | `0.9988` | `1.0000` | **24/24 accepted** (100%) |
+| Out-of-scope (`out-of-scope.json`) | 10 | `0.0000` | `0.0000` | `0.0000` | **10/10 refused** with `"I don't know."` (100%) |
+
+Sigmoid scores separate relevant from irrelevant passages by a `0.9812` margin (`0.0000` vs. `0.9812`), placing `threshold = 0.50` (raw cross-encoder logit `0.0`) symmetrically in the middle of the margin.
+
+Configuration (`GroundingProperties`, `app.grounding.*`): `APP_SIMILARITY_THRESHOLD` (`0.5`), `APP_GROUNDING_REFUSAL_MESSAGE` (`I don't know.`), `APP_CHAT_MODEL` (`llama3.2`), `APP_GROUNDING_CHAT_ENABLED` (`true`).
+
+#### Task 4: Evaluation harness and pre-merge regression gate
+
+Provides a reproducible, offline-capable evaluation suite and automated regression gate over the full Story 4 pipeline.
+
+- **Golden Q&A set (`retrieval-post/src/main/resources/eval/golden-set.json`):** 36 question-and-source pairs — 24 answerable compliance questions spanning all three PDFs (`cybersecurity-policy-iso27001.pdf`, `security-controls-audit-tables.pdf`, `zero-trust-architecture-twocolumn.pdf`) and 12 unanswerable/out-of-scope questions (including near-domain unanswerables) evaluated over 40 compliance chunks (`eval/corpus/compliance-chunks.json`).
+- **End-to-end harness (`EvaluationHarness`, `FaithfulnessChecker`, `RegressionGate`, `EvalCliMain`):** runs all 36 questions through reranking, neighbor stitching, citation/threshold gating, and faithfulness verification. For refused questions it verifies exact `"I don't know."` and zero citations; for answerable questions it verifies valid inline `[SOURCE N]` indices (`1..citations.size()`) and lexical claim grounding (`supportRatio >= app.eval.min-support-ratio`, default `0.70`).
+- **Committed baseline & CI gate:** every run is compared against `retrieval-post/eval/reports/baseline-report.json` (and human-readable `baseline-report.md`), enforcing both absolute quality floors (`Recall@k >= 0.90`, `MRR@k >= 0.85`, `faithfulnessRate >= 0.90`, `refusalAccuracy >= 1.00`) and a maximum allowed drop of `0.02` (`APP_EVAL_MAX_METRIC_DROP`). Runs automatically in `mvn test` (`EvaluationRegressionTest`) and on every PR to `main` via `.github/workflows/story4-eval-regression.yml`.
+
+| Metric (36 questions: 24 answerable, 12 unanswerable) | Baseline (No Rerank) | Full Pipeline (Committed Baseline) |
+|---|---:|---:|
+| **Recall@5** | `1.0000` | **`1.0000`** |
+| **MRR@5** | `0.8264` | **`0.9375`** |
+| **Recall@1** | `0.6667` | **`0.8750`** |
+| **Faithfulness Rate** | — | **`1.0000`** (mean score `1.0000`) |
+| **Unanswerable Refusal Accuracy** | — | **`1.0000`** (12/12 refused) |
+| **False Refusal Rate** | — | **`0.0000`** |
+| **Added Rerank Latency (CPU)** | `0 ms` | mean **`196.5 ms`**, p50 **`189 ms`**, p95 **`298 ms`** |
+
+One-command pre-merge regression check (must exit `0`; pass `-WriteBaseline` to intentionally refresh the committed baseline):
+
+```powershell
+.\retrieval-post\scripts\run-eval.ps1          # Windows
+./retrieval-post/scripts/run-eval.sh           # Linux / macOS / CI
+```
+
+**Automated tests (55 tests across 15 classes):** `PostRetrievalRerankServiceTest` (5), `WordPieceTokenizerTest` (4), `PinnedModelManagerTest` (3), `OnnxCrossEncoderGoldenSetBenchmarkTest` (1), `NeighborStitchingServiceTest` (8), `OverlapDeduplicatorTest` (5), `TokenEstimatorTest` (3), `CitationHeaderFormatterTest` (2), `GroundedAnswerServiceTest` (4), `GroundingThresholdEvalTest` (1), `FaithfulnessCheckerTest` (5), `RegressionGateTest` (3), `EvaluationRegressionTest` (1), `PostRetrievalControllerTest` (9), and `RetrievalPostApplicationTests` (1). Run all 54 offline tests (no Postgres or Ollama required) with `mvn -f retrieval-post/pom.xml test "-Dtest=!RetrievalPostApplicationTests"`.
 
 | Task | Status |
 |---|---|
@@ -490,7 +595,7 @@ Known limits of Task 4:
 | 3. Citation headers and a grounded prompt with the similarity-threshold "I don't know" fallback | **Done** (`source`/`version`/`page` headers, grounded prompt, `24/24` in-scope accepted, `10/10` out-of-scope refused) |
 | 4. Evaluation harness: golden Q&A set, recall@k, MRR, faithfulness, regression run before merge | **Done** (36-question golden set, `run-eval.ps1`/`run-eval.sh`, committed baseline report, CI regression workflow) |
 
-Run the one-command regression check with `.\retrieval-post\scripts\run-eval.ps1` (Windows) or `./retrieval-post/scripts/run-eval.sh` (Linux/macOS/CI). See the [module README](retrieval-post/README.md) for full configuration, REST endpoints, eval numbers, and test commands.
+See the [module README](retrieval-post/README.md) for the complete `app.eval.*` property table and additional JSON request payloads.
 
 ---
 
